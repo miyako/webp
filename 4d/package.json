@@ -1,6 +1,6 @@
 {
   "name": "webp",
-  "version": "20.0.1",
+  "version": "20.0.2",
   "private": true,
   "description": "WebP, PNG, JPEG, GIF, BMP and TIFF conversion and inspection using verified external webp-convert assets",
   "license": "MIT",

@@ -7,6 +7,6 @@
   "language": "rust",
   "cli_source": "local-webp-v1",
   "feature": "WebP, PNG, JPEG, GIF, BMP and TIFF conversion and inspection using verified external webp-convert assets",
-  "version": "20.0.1",
+  "version": "20.0.2",
   "feature_class": "Converter"
 }

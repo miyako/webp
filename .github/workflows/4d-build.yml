@@ -1,13 +1,18 @@
 # Build & publish the 4D component (prefix-free tag, e.g. 20.0.0).
 #
-# quickdraw-parity port. Hands-off: runs on a manual main dispatch OR
-# automatically on the push of an exact "Bump version to major.minor.patch"
-# release commit to main (any other main push skips the whole build).
-# Preflight traps the
-# exact commit, validates configuration/signing policy, runs hosted
-# acceptance (unsigned or Apple-signed per 4d/release-policy.json + the
-# require flag), and only then creates the tag and publishes the release
-# with the verified dist/ assets (webp.zip native asset name).
+# quickdraw-parity port. Hands-off: runs on a manual main dispatch, on the
+# push of an exact "Bump version to major.minor.patch" release commit to
+# main (a fresh publication), or on a main push that changes the component
+# icon assets/logo.png (an icon-only re-export). Any other main push skips
+# the whole build.
+#
+# Preflight settles the publication intent (fresh / retry / re-export /
+# skip) without mutating anything: a version that is already released may
+# only be re-exported when the source delta since its tag is the icon
+# alone; any other change asks for a version bump instead. Publishing then
+# verifies the hosted acceptance evidence, creates or icon-only
+# fast-forwards the tag, and creates or replaces (--clobber) the release
+# assets, re-reading their digests from the API before reporting success.
 #
 # Requires repo variable FOURD_ENABLED=true and vars TOOL4D_URL/TOOL4D_SHA256.
 # Apple signing requires the seven secrets documented by
@@ -28,14 +33,22 @@ permissions:
 
 jobs:
   preflight:
-    # Hands-off: only a workflow_dispatch or an exact release bump commit
-    # push starts the build; any other push to main skips every job.
-    if: "github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Bump version to '))"
-    # Traps the immutable source commit and the future release tag before
-    # anything is built or signed.
+    # Hands-off: only a workflow_dispatch, an exact release bump commit
+    # push, or an icon push starts the build; any other push to main skips
+    # every job. The plan step below turns an icon push without a
+    # published version into a clean skip.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && (
+        startsWith(github.event.head_commit.message, 'Bump version to ') ||
+        contains(toJSON(github.event.commits), '"assets/logo.png"')
+      ))
+    # Traps the immutable source commit, decides fresh/retry/re-export and
+    # the future release tag before anything is built or signed.
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
+      mode: ${{ steps.plan.outputs.mode }}
       source_sha: ${{ steps.pre.outputs.source_sha }}
       release_tag: ${{ steps.pre.outputs.release_tag }}
       apple_signing: ${{ steps.policy.outputs.apple_signing }}
@@ -45,6 +58,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          # Full history: the plan diffs the published tag against the
+          # source and checks ancestry.
+          fetch-depth: 0
 
       - uses: actions/setup-python@v5
         with:
@@ -66,17 +82,23 @@ jobs:
             exit 1
           fi
 
-      - name: Auto-publication gate — only an exact release version bump commit may publish
-        if: github.event_name == 'push'
+      - id: intent
+        name: Resolve publication intent (release bump vs icon re-export)
         env:
           HEAD_MESSAGE: ${{ github.event.head_commit.message }}
         run: |
-          python3 - <<'PY'
-          import os, re, sys
-          pattern = r"Bump version to (?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)"
+          python3 - >> "$GITHUB_OUTPUT" <<'PY'
+          import os, re
+          event = os.environ.get("GITHUB_EVENT_NAME")
           message = os.environ.get("HEAD_MESSAGE") or ""
-          if not re.fullmatch(pattern, message):
-              sys.exit("Build auto-publication requires an exact 'Bump version to major.minor.patch' commit")
+          release = re.fullmatch(
+              r"Bump version to (?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)", message)
+          if event == "workflow_dispatch":
+              print("intent=auto")
+          elif release:
+              print("intent=publish")
+          else:
+              print("intent=reexport")
           PY
 
       - id: pre
@@ -86,21 +108,38 @@ jobs:
           echo "release_tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
           echo "source_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-      - name: Release configuration and availability
+      - id: plan
+        name: Release plan (fresh, retry, icon-only re-export or skip)
+        run: |
+          python3 4d/scripts/release_ref.py plan \
+            --repository "$GITHUB_REPOSITORY" \
+            --tag "${{ steps.pre.outputs.release_tag }}" \
+            --sha "${{ steps.pre.outputs.source_sha }}" \
+            --intent "${{ steps.intent.outputs.intent }}" | tee release-plan.json
+          MODE=$(python3 -c 'import json;print(json.load(open("release-plan.json"))["mode"])')
+          echo "mode=$MODE" >> "$GITHUB_OUTPUT"
+          if [ "$MODE" = "reexport" ]; then
+            echo "Icon-only change since the published tag: re-exporting the existing version." >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$MODE" = "skip" ]; then
+            echo "Nothing to publish: the component version is not released yet." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Release configuration
+        if: steps.plan.outputs.mode != 'skip'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          python 4d/scripts/ci_config.py validate \
+          python3 4d/scripts/ci_config.py validate \
             --release --tag "${{ steps.pre.outputs.release_tag }}"
-          python 4d/scripts/release_ref.py available \
-            --repository "$GITHUB_REPOSITORY" --tag "${{ steps.pre.outputs.release_tag }}"
 
       - id: policy
         name: Signing policy (secret-free)
-        run: python 4d/scripts/sign_release.py policy
+        if: steps.plan.outputs.mode != 'skip'
+        run: python3 4d/scripts/sign_release.py policy
 
   acceptance:
     needs: preflight
+    if: needs.preflight.outputs.mode != 'skip'
     uses: ./.github/workflows/4d.yml
     with:
       source_sha: ${{ needs.preflight.outputs.source_sha }}
@@ -109,8 +148,10 @@ jobs:
     secrets: inherit
 
   publish:
-    # Fail-closed asset verification, tag creation, release publication.
+    # Fail-closed asset verification, tag creation/icon-only fast-forward,
+    # release creation or asset replacement.
     needs: [preflight, acceptance]
+    if: needs.preflight.outputs.mode != 'skip'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -119,11 +160,14 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       RELEASE_TAG: ${{ needs.preflight.outputs.release_tag }}
       RELEASE_SHA: ${{ needs.preflight.outputs.source_sha }}
+      RELEASE_MODE: ${{ needs.preflight.outputs.mode }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.preflight.outputs.source_sha }}
           persist-credentials: false
+          # Re-export moves the tag and diffs it against the source.
+          fetch-depth: 0
 
       - uses: actions/setup-python@v5
         with:
@@ -140,8 +184,12 @@ jobs:
           if [ "${{ needs.preflight.outputs.apple_signing }}" = "true" ]; then
             ARG="--require-apple-signing"
           fi
-          python 4d/scripts/release_assets.py \
+          PUBLISH_MODE="--republish"
+          if [ "$RELEASE_MODE" = "fresh" ]; then
+            PUBLISH_MODE="--create-tag"
+          fi
+          python3 4d/scripts/release_assets.py \
             --repository "$GITHUB_REPOSITORY" \
             --tag "$RELEASE_TAG" \
             --sha "$RELEASE_SHA" \
-            $ARG --create-tag --publish
+            $ARG $PUBLISH_MODE --publish

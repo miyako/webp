@@ -131,6 +131,27 @@ digest and packaged verbatim. `verify` fails closed when the staged SVG is
 missing, stale, or does not embed the current icon bytes, so a forgotten
 restage fails the build instead of shipping an old icon.
 
+### Icon refresh on a released version (re-export)
+
+The icon is presentation, not component behaviour, so it does not need a
+version bump. A `main` push that changes `assets/logo.png` re-runs the
+Build: preflight diffs the published tag against the new source and, when
+the icon is the *only* change, plans a **re-export** instead of a new
+publication (`release_ref.py plan`). Acceptance rebuilds and re-verifies
+the component with the new bytes, then
+`release_assets.py --republish --publish` fast-forwards the existing tag
+to the new source revision, replaces `webp.zip` + the acceptance evidence
+on the release (`gh release upload --clobber`), records the re-export in
+the release notes, and re-reads the published digests from the API to
+prove they are exactly the accepted bytes. The component version stays the
+same.
+
+Any other change to a released version (code, resources, configuration)
+fails the plan closed with "bump the version": a published version is
+never silently redefined. A manual dispatch on `main` runs the same plan,
+so an interrupted publish can also be retried (same commit → retry mode,
+assets replaced and verified again).
+
 ## Hosted acceptance (ADR-016)
 
 Local acceptance is `partial` by construction (ADR-012): native Intel 4D,
@@ -148,14 +169,17 @@ and re-pointed at `4d/` paths and the webp lock — covers the rest:
   signed ZIP). Evidence: `dist/webp.acceptance.json`, uploaded as an
   artifact.
 - `.github/workflows/4d-build.yml` — hands-off Build (manual main dispatch,
-  or auto-run by an exact `Bump version to major.minor.patch` commit push
-  to main): preflight (immutable commit, `ci_config.py validate --release`,
-  tag availability, secret-free signing policy), hosted acceptance via
-  `4d.yml`, then `release_assets.py --create-tag --publish` which
-  fail-closed-verifies every asset against the accepted evidence and
-  creates the prefix-free tag (e.g. `20.0.0`) before
-  `gh release create` with `webp.zip` + acceptance evidence (+ `webp.dmg`
-  and `webp-signing.json` on signed builds).
+  auto-run by an exact `Bump version to major.minor.patch` commit push, or
+  an `assets/logo.png` push for an icon-only re-export of a released
+  version): preflight (immutable commit, publication plan, `ci_config.py
+  validate --release`, secret-free signing policy), hosted acceptance via
+  `4d.yml`, then `release_assets.py --create-tag --publish` (fresh) or
+  `--republish --publish` (retry / re-export), which fail-closed-verifies
+  every asset against the accepted evidence, creates or icon-only
+  fast-forwards the prefix-free tag (e.g. `20.0.0`), then
+  `gh release create` / `gh release upload --clobber` with `webp.zip` +
+  acceptance evidence (+ `webp.dmg` and `webp-signing.json` on signed
+  builds) and re-verifies the published digests.
 - `.github/workflows/ci.yml` runs the unsigned acceptance from `4d.yml`
   on every push/PR, gated on the repository variable `FOURD_ENABLED=true`
   (skipped on forks and when unset).
@@ -202,6 +226,11 @@ manual because the asset lock is a reviewed, committed pin.
    dispatch Actions → build → Run workflow on `main` (retry path).
    It accepts, (optionally signs + notarizes), creates tag `20.0.0`
    and publishes the release with `webp.zip`.
+   For a version that is already released, push the new
+   `assets/logo.png` (auto-runs the icon-only re-export) or dispatch the
+   same workflow; the plan reuses the version, re-accepts, fast-forwards
+   the tag and replaces the release assets. Any non-icon source change
+   still requires a version bump.
 4. Optional/accepted-gap: macOS signing is available via the workflow
    secrets above; a version is signed only once listed in
    `release-policy.json` → `apple_notarized_versions`. Unsigned builds

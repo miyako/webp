@@ -221,7 +221,7 @@
 - **Status:** Accepted (pipeline implemented, ported from quickdraw; signing
   exercised to the fail-closed certificate boundary locally — full Apple
   path requires the GitHub secrets and will be proven on the first hosted
-  run)
+  run). Amended 2026-12-09: icon-only re-export of a published version.
 - **Decision:** Port the audited `miyako/quickdraw` hosted-CI + Apple-signing
   pipeline to this repository, re-pointed at `4d/` paths and the webp asset
   lock:
@@ -232,12 +232,25 @@
     Apple signing + notarization (`sign_release.py`), with a compiled-host
     re-test on the signed ZIP. Evidence: `dist/webp.acceptance.json`.
   - `.github/workflows/4d-build.yml` — manual dispatch on `main`: preflight
-    (immutable commit, `ci_config.py validate --release`, tag availability,
+    (immutable commit, publication plan, `ci_config.py validate --release`,
     secret-free signing policy read), 4D acceptance, then
     `release_assets.py --create-tag --publish` for the fail-closed
     verified, prefix-free tag + `webp.zip` release.
+  - One version, one publication — except the component icon.
+    `release_ref.py plan` classifies each run as `fresh` (tag absent),
+    `retry` (same commit as the tag; an interrupted publish resumes) or
+    `reexport` (the tag is an ancestor of the source and the only changed
+    path is `assets/logo.png`). Anything else changed for a released
+    version fails closed with "bump the version". A re-export runs the
+    same hosted acceptance, then `release_assets.py --republish --publish`
+    icon-only fast-forwards the tag, replaces the release assets with
+    `--clobber`, notes the re-export, and re-reads the published sha256
+    digests from the API so a release never serves unaccepted bytes.
+    `main` pushes touching `assets/logo.png` trigger this automatically.
   - `.github/workflows/ci.yml` runs the unsigned acceptance per push/PR,
-    gated on repository variable `FOURD_ENABLED=true`.
+    gated on repository variable `FOURD_ENABLED=true`; the `checks` fast
+    lane also runs the offline release-policy tests
+    (`4d/tests/test_release_plan.py`).
   - Signing is gated two ways and upgrade-only: the component version must
     appear in `4d/release-policy.json` → `apple_notarized_versions`, or the
     caller passes `--require-apple-signing`. Secrets

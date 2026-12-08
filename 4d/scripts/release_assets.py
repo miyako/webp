@@ -11,6 +11,12 @@ verify (default) checks, fail-closed, that every release asset on disk
 matches the accepted hosted evidence byte for byte. publish additionally
 creates the tag on the verified commit (main-ancestry, collision-checked)
 and runs `gh release create` with the verified assets.
+
+An already-published version may be republished for a retry or an
+icon-only re-export (see release_ref.py): --republish fast-forwards the
+tag when the source delta is confined to the icon, replaces the release
+assets with --clobber, and then re-reads them from the API to prove the
+published digests are exactly the accepted ones.
 """
 import argparse
 import json
@@ -19,10 +25,15 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import PipelineError, config, regular, repo_root_from, sha256
-from release_ref import create_tag as create_release_tag, verify as verify_tag
+from release_ref import (
+    ensure_tag as ensure_release_tag,
+    read_state as read_release_state,
+    verify as verify_tag,
+)
 from sign_release import release_policy, submission_uuid
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -141,13 +152,7 @@ def verify_assets(root, repository, tag, revision, apple_signing=False):
     return assets
 
 
-def publish(root, repository, tag, revision, apple_signing=False, *, create_tag=False):
-    assets = verify_assets(root, repository, tag, revision, apple_signing)
-    if create_tag:
-        create_release_tag(root, repository, tag, revision)
-    else:
-        verify_tag(root, tag, revision)
-    cfg = config(root)
+def release_notes(assets, revision, republish=False):
     signed = assets[0].get("signed")
     notes = (
         "Compiled 4D component with the pinned webp-convert CLI preinstalled. "
@@ -158,10 +163,89 @@ def publish(root, repository, tag, revision, apple_signing=False, *, create_tag=
            if signed else "Unsigned release; no Apple credentials were used. ")
         + "Adjacent acceptance evidence binds the assets to source revision " + revision + ". "
         "Native Intel 4D and Windows 4D checks remain separate observations.")
+    if republish:
+        notes += (" Re-exported from source revision " + revision + " without a component "
+                  "version bump; the source change since the original publication was the "
+                  "component icon (assets/logo.png) only.")
+    return notes
+
+
+def published_asset_digests(root, repository, tag):
+    """name -> sha256 digest for the assets attached to the live release."""
+    result = subprocess.run(["gh", "api", "repos/" + repository + "/releases/tags/" + tag],
+                            cwd=root, capture_output=True, text=True, encoding="utf-8",
+                            check=False)
+    if result.returncode:
+        raise PipelineError("cannot read the published release assets: "
+                            + (result.stderr.strip() or result.stdout.strip()))
+    try:
+        payload = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        raise PipelineError("GitHub API returned invalid JSON for the release") from None
+    assets = payload.get("assets") if isinstance(payload, dict) else None
+    if not isinstance(assets, list):
+        raise PipelineError("unexpected GitHub release payload")
+    digests = {}
+    for entry in assets:
+        if not isinstance(entry, dict) or not isinstance(entry.get("name"), str):
+            raise PipelineError("unexpected GitHub release asset entry")
+        digest = entry.get("digest")
+        if not isinstance(digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+            raise PipelineError("GitHub did not report a sha256 digest for release asset: "
+                                + entry["name"])
+        digests[entry["name"]] = digest
+    return digests
+
+
+def verify_published_assets(root, repository, tag, assets, *, attempts=4, delay=2.0):
+    """Fail closed unless the release serves exactly the accepted bytes.
+
+    The digest is computed by GitHub after the upload, so the check is
+    retried briefly instead of racing the API's accounting.
+    """
+    expected = {Path(asset["path"]).name: "sha256:" + asset["sha256"] for asset in assets}
+    problems = "release assets were not readable"
+    for attempt in range(attempts):
+        published = published_asset_digests(root, repository, tag)
+        missing = sorted(set(expected) - set(published))
+        unexpected = sorted(set(published) - set(expected))
+        mismatched = sorted(name for name, digest in expected.items()
+                            if name in published and published[name] != digest)
+        problems = "; ".join(
+            part for part in (
+                "missing: " + ", ".join(missing) if missing else "",
+                "unexpected: " + ", ".join(unexpected) if unexpected else "",
+                "digest mismatch: " + ", ".join(mismatched) if mismatched else "",
+            ) if part)
+        if not problems:
+            return
+        if attempt + 1 < attempts:
+            time.sleep(delay)
+    raise PipelineError("published release assets do not match the verified set: " + problems)
+
+
+def publish(root, repository, tag, revision, apple_signing=False, *, create_tag=False,
+            republish=False):
+    if create_tag and republish:
+        raise ValueError("--create-tag and --republish are mutually exclusive")
+    assets = verify_assets(root, repository, tag, revision, apple_signing)
+    notes = release_notes(assets, revision, republish)
+    if create_tag or republish:
+        ensure_release_tag(root, repository, tag, revision)
+    else:
+        verify_tag(root, tag, revision)
+    exists = read_release_state(root, repository, tag)["release"]
     paths = [root / asset["path"] for asset in assets]
-    subprocess.run(["gh", "release", "create", tag, *(str(path) for path in paths),
-                    "--repo", repository, "--verify-tag", "--title", tag,
-                    "--notes", notes], cwd=root, check=True)
+    if exists:
+        subprocess.run(["gh", "release", "upload", tag, *(str(path) for path in paths),
+                        "--repo", repository, "--clobber"], cwd=root, check=True)
+        subprocess.run(["gh", "release", "edit", tag, "--repo", repository,
+                        "--notes", notes], cwd=root, check=True)
+    else:
+        subprocess.run(["gh", "release", "create", tag, *(str(path) for path in paths),
+                        "--repo", repository, "--verify-tag", "--title", tag,
+                        "--notes", notes], cwd=root, check=True)
+    verify_published_assets(root, repository, tag, assets)
 
 
 def main():
@@ -175,13 +259,22 @@ def main():
                         help="publish verified assets; default only verifies without creating tags/releases")
     parser.add_argument("--create-tag", action="store_true",
                         help="create a new main-only version tag after asset verification; requires --publish")
+    parser.add_argument("--republish", action="store_true",
+                        help="replace the assets of an existing release (retry or icon-only "
+                             "re-export; the tag is created or icon-only fast-forwarded); "
+                             "requires --publish")
     args = parser.parse_args()
     try:
         if args.create_tag and not args.publish:
             raise ValueError("--create-tag requires --publish")
+        if args.republish and not args.publish:
+            raise ValueError("--republish requires --publish")
+        if args.create_tag and args.republish:
+            raise ValueError("--create-tag and --republish are mutually exclusive")
         if args.publish:
             publish(args.root, args.repository, args.tag, args.sha,
-                    args.require_apple_signing, create_tag=args.create_tag)
+                    args.require_apple_signing, create_tag=args.create_tag,
+                    republish=args.republish)
         else:
             for asset in verify_assets(args.root, args.repository, args.tag, args.sha,
                                        args.require_apple_signing):

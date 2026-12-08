@@ -15,6 +15,13 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Release policy tests
+        # Offline: the fresh/retry/icon-only-re-export decision must never
+        # reuse a published version for a real source change.
+        run: python3 -m unittest discover -s 4d/tests -p 'test_*.py' -v
       - name: Install pinned toolchain
         run: rustup toolchain install 1.100.0 --component clippy,rustfmt
       - name: Format

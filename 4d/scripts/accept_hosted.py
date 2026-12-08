@@ -8,7 +8,7 @@ published bytes. Native Intel 4D, Windows 4D and the installed-release
 download check remain separate observations and stay `not_run`; the
 report-level `release_ready` therefore stays false by construction.
 
-Steps (in order): cli_assets -> source_host -> compile -> package ->
+Steps (in order): cli_assets -> icon -> source_host -> compile -> package ->
 [unsigned_compiled_host when signing] -> [signing] -> [signing_proof] ->
 compiled_host (on the final archive) -> hosted_cli -> stability recheck.
 
@@ -32,6 +32,7 @@ import urllib.request
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import PipelineError, config, load_lock, no_symlinks, regular, sha256
 from compile_component import compile_component
+from icon import stage as stage_icon
 from package_component import package, unpack_for_test
 from stage_cli import verify as verify_assets, stage as stage_assets
 from test_4d import test_4d
@@ -153,9 +154,9 @@ def accept(root, tool4d, *, repository=None, require_apple_signing=False):
     output = root / "build" / "hosted-acceptance.json"
     no_symlinks(output, recursive=False)
     output.parent.mkdir(parents=True, exist_ok=True)
-    names = ["cli_assets", "source_host", "compile", "package", "unsigned_compiled_host",
-             "signing", "signing_proof", "compiled_host", "hosted_cli",
-             "native_intel_4d", "windows_4d", "release_download"]
+    names = ["cli_assets", "icon", "source_host", "compile", "package",
+             "unsigned_compiled_host", "signing", "signing_proof", "compiled_host",
+             "hosted_cli", "native_intel_4d", "windows_4d", "release_download"]
     report = {"schema": 1, "scope": "hosted", "repository": repository,
               "source_sha256": commit, "release_ready": False, "result": "partial",
               "started_at": datetime.now(timezone.utc).isoformat(),
@@ -197,6 +198,9 @@ def accept(root, tool4d, *, repository=None, require_apple_signing=False):
             stage_assets(root)
             return verify_assets(root)
         step("cli_assets", cli_assets)
+        # The icon must be staged before compilation: Resources/ is hashed
+        # into the compile-input digest and packaged verbatim.
+        step("icon", lambda: stage_icon(root))
         source = step("source_host", lambda: test_4d(root, tool4d))
         (output.parent / "source-host-status.json").write_text(
             json.dumps(source, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

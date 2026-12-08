@@ -33,7 +33,7 @@ release bundles (preinstalls) one verified CLI release asset.
     assets/                gitignored: locally built CLI ZIP + manifest artifacts
   component/webp/
     Project/               4D component project (Sources/Classes, Documentation)
-    Resources/             packaging inputs: en.lproj, licenses (bin/ is injected)
+    Resources/             packaging inputs: en.lproj, licenses (bin/ and logo.svg are injected)
   scripts/                 local build/verify/package/test pipeline
   tests/                   host project + fixtures + Python runners
   workflows/               GitHub Actions port (draft until wired)
@@ -112,6 +112,24 @@ python3 4d/scripts/accept_local.py \
 
 All steps are order-safe and idempotent; `stage_cli.py` refuses to
 write a lock whose hashes it could not freshly verify.
+
+## Icon
+
+The component icon lives at the repository root: `assets/logo.png`. Update
+that file and every build picks it up automatically — no manual copy step:
+
+```bash
+python3 4d/scripts/icon.py stage    # regenerate component/webp/Resources/logo.svg
+python3 4d/scripts/icon.py verify   # strict check (also enforced by packaging)
+```
+
+`stage` embeds the exact PNG bytes of `assets/logo.png` as a base64 data URI
+inside the SVG version `Resources/logo.svg`, sized from the PNG IHDR. It runs
+inside both acceptance pipelines (hosted and local) after CLI staging and
+**before compilation**, because `Resources/` is hashed into the compile-input
+digest and packaged verbatim. `verify` fails closed when the staged SVG is
+missing, stale, or does not embed the current icon bytes, so a forgotten
+restage fails the build instead of shipping an old icon.
 
 ## Hosted acceptance (ADR-016)
 

@@ -61,6 +61,10 @@ def validate_resources(root, component, cli):
     if not licenses.is_dir() or not any(regular(p).stat().st_size for p in licenses.rglob("*")
                                         if p.is_file()):
         raise PipelineError("runtime license notices are missing")
+    # Strict icon check: the staged SVG must embed the exact current
+    # assets/logo.png bytes; a stale icon fails the build instead of shipping.
+    from icon import verify as verify_icon
+    verify_icon(root)
     return mac, lock
 
 

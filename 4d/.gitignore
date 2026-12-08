@@ -15,6 +15,7 @@ component/webp/Data/
 component/webp/Logs/
 component/webp/Resources/bin/
 component/webp/Resources/webp-assets.json
+component/webp/Resources/logo.svg
 
 # vendored compiler project: derived + machine-local entries
 tooling/compiler/Project/DerivedData/

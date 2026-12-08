@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Local acceptance for the webp 4D component (ADR-012 two-track policy).
 
-Steps: CLI asset verify -> host test (source) -> tool4d compile ->
+Steps: CLI asset verify -> icon stage -> host test (source) -> tool4d compile ->
 package (dist/webp.zip) -> compiled host test -> stability recheck.
 Hosted/native-intel-4D/Windows/notarization coverage is always reported
 not_run: local acceptance is labeled partial by construction.
@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import PipelineError, config, no_symlinks, sha256
 from stage_cli import verify as verify_assets, stage as stage_assets
 from compile_component import compile_component
+from icon import stage as stage_icon
 from package_component import package, unpack_for_test
 from test_4d import test_4d
 
@@ -30,7 +31,7 @@ def accept(root, tool4d):
     output = root / "build" / "acceptance.json"
     no_symlinks(output, recursive=False)
     output.parent.mkdir(parents=True, exist_ok=True)
-    names = ["cli_assets", "source_host", "compile", "package", "compiled_host",
+    names = ["cli_assets", "icon", "source_host", "compile", "package", "compiled_host",
              "hosted_cli", "native_intel_4d", "windows_4d", "release_download", "signing"]
     report = {"schema": 1, "scope": "local", "release_ready": False, "result": "partial",
               "started_at": datetime.now(timezone.utc).isoformat(),
@@ -65,6 +66,9 @@ def accept(root, tool4d):
         }
         save()
         lock = step("cli_assets", lambda: stage_assets(root) and verify_assets(root))
+        # The icon must be staged before compilation: Resources/ is hashed
+        # into the compile-input digest and packaged verbatim.
+        step("icon", lambda: stage_icon(root))
         source = step("source_host", lambda: test_4d(root, tool4d))
         (output.parent / "source-host-status.json").write_text(
             json.dumps(source, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

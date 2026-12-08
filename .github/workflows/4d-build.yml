@@ -110,6 +110,8 @@ jobs:
 
       - id: plan
         name: Release plan (fresh, retry, icon-only re-export or skip)
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           python3 4d/scripts/release_ref.py plan \
             --repository "$GITHUB_REPOSITORY" \

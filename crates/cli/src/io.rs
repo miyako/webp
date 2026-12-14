@@ -192,8 +192,8 @@ fn atomic_rename(src: &Path, dst: &Path) -> std::io::Result<()> {
 #[cfg(windows)]
 fn windows_replace_file(src: &Path, dst: &Path) -> std::io::Result<()> {
     use std::ffi::OsStr;
-    use std::os::windows::ffi::OsStrExt;
     use std::os::raw::c_int;
+    use std::os::windows::ffi::OsStrExt;
 
     extern "system" {
         fn MoveFileExW(

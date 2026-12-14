@@ -113,6 +113,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # pipefail: a refused plan (e.g. "bump the version") must fail the
+          # step with its own message, not surface later as a confusing
+          # JSONDecodeError from an unwritten release-plan.json.
+          set -o pipefail
           python3 4d/scripts/release_ref.py plan \
             --repository "$GITHUB_REPOSITORY" \
             --tag "${{ steps.pre.outputs.release_tag }}" \

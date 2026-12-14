@@ -13,7 +13,7 @@ repository/release strategy (two release tracks in this one repo).
 | Component namespace | `WebP` |
 | Feature class | `cs.WebP.Converter` |
 | CLI basename | `webp-convert` |
-| CLI lock pin | `4d/cli/asset-lock.json` |
+| CLI asset provenance | per-run asset lock written at release time (ADR-016) |
 | Component version range | `20.0.0` and up, **prefix-free** SemVer |
 | Component release asset | exactly `webp.zip` |
 | CLI version range | `1.0.0` and up, CLI-own convention (`v`-prefixed tags) |
@@ -29,7 +29,7 @@ release bundles (preinstalls) one verified CLI release asset.
   package.json             component package metadata (version mirrors template.json)
   release-policy.json      Apple notarization registry (schema 1)
   cli/
-    asset-lock.json        pin: repository, CLI version, tag, commit, asset hashes
+    asset-lock.json        per-run (uncommitted): repository, CLI version, commit, hashes
     assets/                gitignored: locally built CLI ZIP + manifest artifacts
   component/webp/
     Project/               4D component project (Sources/Classes, Documentation)
@@ -89,9 +89,14 @@ Any other key is rejected with `invalid_argument` before the process starts.
 ```bash
 # 0. Prereq: build the CLI once for the pipeline (repo root):
 #    cargo build --release --target universal2-apple-darwin
-#    then create the gitignored local release bundle + manifests:
-python3 4d/scripts/stage_cli.py        # build/verify/stage -> cli/asset-lock.json,
-                                       # component Resources (bin + webp-assets.json)
+#    then create the gitignored local bundle + manifest and adopt it:
+python3 scripts/release-manifest.sh \
+  target/universal2-apple-darwin/release/webp-convert build/universal \
+  universal2-apple-darwin
+python3 4d/scripts/stage_cli.py adopt --platform macos \
+  --binary build/universal/webp-convert --manifest build/universal/webp-convert.manifest.json
+python3 4d/scripts/stage_cli.py verify
+python3 4d/scripts/stage_cli.py stage  # -> component Resources (bin + webp-assets.json)
 
 # 1. tool4d host contract (source component):
 python3 4d/scripts/test_4d.py \
@@ -212,29 +217,27 @@ not execute it). Signing is gated two ways: the version must appear in
 pass `--require-apple-signing`, which can only upgrade, never downgrade
 publication policy.
 
-## Release steps (component 20.0.0)
+## Release steps (component 20.0.4 and up)
 
-The hosted Build workflow automates steps 3-4 below; 1-2 remain
-manual because the asset lock is a reviewed, committed pin.
+One button: dispatch Actions → **publish** → Run workflow on `main` with
+`mode: patch` / `minor` / `major` (DateTime-style, see ADR-016). The
+workflow:
 
-1. Push `main`, then push the CLI tag `v1.0.0` and publish the CLI release
-   assets (`webp-convert-1.0.0-*.zip` + manifests) that `asset-lock.json`
-   already pins. (User action; `gh` is not required — release by tag upload.)
-2. Verify `4d/cli/asset-lock.json` hashes against the uploaded assets.
-3. Start the **build** workflow: push an exact
-   `Bump version to 20.0.0` commit to main (auto-runs, hands-off), or
-   dispatch Actions → build → Run workflow on `main` (retry path).
-   It accepts, (optionally signs + notarizes), creates tag `20.0.0`
-   and publishes the release with `webp.zip`.
-   For a version that is already released, push the new
-   `assets/logo.png` (auto-runs the icon-only re-export) or dispatch the
-   same workflow; the plan reuses the version, re-accepts, fast-forwards
-   the tag and replaces the release assets. Any non-icon source change
-   still requires a version bump.
-4. Optional/accepted-gap: macOS signing is available via the workflow
-   secrets above; a version is signed only once listed in
-   `release-policy.json` → `apple_notarized_versions`. Unsigned builds
-   keep the Gatekeeper right-click → Open caveat.
-5. Windows is out of scope for 20.0.0: no Windows CLI release exists yet;
-   the lock has no `windows` entry and the component hard-fails asset
-   verification on Windows rather than running unverified code.
+1. computes and commits the next version (`Release <version>`) to `main`;
+2. builds and unit-tests the CLI on real runners (macOS arm64/x64 and
+   Windows x64) and signs the Windows CLI through the central
+   Authenticode service (ADR-017);
+3. assembles the universal macOS CLI, stages both adopted CLI assets and
+   runs hosted acceptance with Apple signing + notarization
+   (`--require-apple-signing`; every release version is appended to
+   `release-policy.json` → `apple_notarized_versions` by the version job);
+4. creates the prefix-free tag and publishes `webp.zip` with
+   `webp.acceptance.json`.
+
+The CLI assets are no longer pinned to published CLI GitHub releases;
+`stage_cli.py adopt` records the exact CI-built, signed bytes in a
+per-run asset lock whose URL is the GitHub Actions run (ADR-012
+amendment). Publication decisions (fresh / retry / icon-only re-export)
+are enforced fail-closed at publication time inside
+`release_ref.ensure_tag`. Windows signing requires the central policy to
+allowlist `publish.yml` (`docs/windows-signing.md`).

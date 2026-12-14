@@ -5,3 +5,6 @@ tooling/codec-prototype/out/
 .DS_Store
 # per-release generated artifacts (scripts/release-manifest.sh)
 manifests/
+# per-run CLI asset lock (release-time provenance, ADR-012/016)
+4d/cli/asset-lock.json
+4d/cli/assets/

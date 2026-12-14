@@ -160,11 +160,16 @@
     SemVer tags **without** `v` (first: `20.0.0`), asset exactly
     `webp.zip` (repository basename), one released component per tag.
     Component versions are entirely separate from CLI versions.
-  The component pins CLI release assets in `4d/cli/asset-lock.json`
-  (URL + tag + source commit + SHA-256 of ZIP/manifest/binary), following
-  the audited `miyako/quickdraw` and `4d-component-template` conventions;
-  the component ships the CLI **preinstalled** under
-  `Resources/bin/{macOS,Windows}/`.
+  The component pins CLI release assets (URL + source commit + SHA-256 of
+  ZIP/manifest/binary), following the audited `miyako/quickdraw` and
+  `4d-component-template` conventions; the component ships the CLI
+  **preinstalled** under `Resources/bin/{macOS,Windows}/`. Amended
+  2026-12-20 (see ADR-016): component releases no longer pin published
+  CLI GitHub releases — CI builds the CLI on real runners, signs it
+  (Windows via the central Authenticode service, macOS Developer ID at
+  component level), and the release-time `stage_cli.py adopt` records the
+  exact adopted bytes in a per-run ephemeral asset lock whose `url` is the
+  GitHub Actions run that produced it; the lock is no longer committed.
 - **Was:** Two repositories (reverted 2026-11-21: the Dependency-manager
   asset name must equal the repository basename, and a second repo named
   `webp` is not available while the CLI repo holds that name; user
@@ -178,10 +183,12 @@
 - **Decision:** Component bundles per-platform binaries at
   `Resources/bin/{macOS/webp-convert,Windows/webp-convert.exe}` selected
   by target name (`macOS-universal` / `Windows-x64`), like quickdraw's
-  `Converter.new($target)`. `asset-lock.json` pins release URL, tag,
-  source commit and SHA-256 for every ZIP, manifest and executable;
-  component startup verifies the hash of the resolved binary before the
-  first launch (fail fast, no PATH search, no runtime download, no shell).
+  `Converter.new($target)`. The release-time asset lock (per-run, see
+  ADR-012/016) pins the provenance URL, CLI version, source commit and
+  SHA-256 for every ZIP, manifest and executable; `stage_cli.py stage`
+  writes the digests into `Resources/webp-assets.json`, which the
+  component uses to verify the hash of the resolved binary at startup
+  (fail fast, no PATH search, no runtime download, no shell).
 - **Validation evidence:** Template + quickdraw audit (AGENTS.md
   conventions, `_Process.4dm` SystemWorker pattern, host smoke tests,
   tool4d compiler project). macOS Universal build verified locally;
@@ -222,35 +229,41 @@
   exercised to the fail-closed certificate boundary locally — full Apple
   path requires the GitHub secrets and will be proven on the first hosted
   run). Amended 2026-12-09: icon-only re-export of a published version.
+  Amended 2026-12-20: DateTime-style one-button publish; release CLI assets
+  are CI-built and signed instead of pinned to published CLI releases.
 - **Decision:** Port the audited `miyako/quickdraw` hosted-CI + Apple-signing
-  pipeline to this repository, re-pointed at `4d/` paths and the webp asset
-  lock:
-  - `.github/workflows/4d.yml` — reusable hosted acceptance job (macOS ARM64
-    runner): SHA-256-pinned tool4d download (`ci_config.py download-tool4d`),
-    pinned CLI asset download + staging, source host test, tool4d compile,
-    packaging, compiled-host test on the final archive, then per-policy
-    Apple signing + notarization (`sign_release.py`), with a compiled-host
-    re-test on the signed ZIP. Evidence: `dist/webp.acceptance.json`.
-  - `.github/workflows/4d-build.yml` — manual dispatch on `main`: preflight
-    (immutable commit, publication plan, `ci_config.py validate --release`,
-    secret-free signing policy read), 4D acceptance, then
-    `release_assets.py --create-tag --publish` for the fail-closed
-    verified, prefix-free tag + `webp.zip` release.
-  - One version, one publication — except the component icon.
-    `release_ref.py plan` classifies each run as `fresh` (tag absent),
-    `retry` (same commit as the tag; an interrupted publish resumes) or
-    `reexport` (the tag is an ancestor of the source and the only changed
-    path is `assets/logo.png`). Anything else changed for a released
-    version fails closed with "bump the version". A re-export runs the
-    same hosted acceptance, then `release_assets.py --republish --publish`
-    icon-only fast-forwards the tag, replaces the release assets with
-    `--clobber`, notes the re-export, and re-reads the published sha256
-    digests from the API so a release never serves unaccepted bytes.
-    `main` pushes touching `assets/logo.png` trigger this automatically.
-  - `.github/workflows/ci.yml` runs the unsigned acceptance per push/PR,
-    gated on repository variable `FOURD_ENABLED=true`; the `checks` fast
-    lane also runs the offline release-policy tests
-    (`4d/tests/test_release_plan.py`).
+  pipeline to this repository, re-pointed at `4d/` paths. Structure as
+  amended 2026-12-20 (mirrors `miyako/DateTime`):
+  - `.github/workflows/publish.yml` — manual dispatch `mode:
+    patch|minor|major`. The `version` job computes the next version with
+    `bump_release.py`, commits `Release <version>` as `github-actions[bot]`
+    to `main`, and the release then flows through one call chain:
+    `native` (reuses `ci.yml` via `workflow_call`) builds and unit-tests
+    the CLI on real runners for macos-arm64, macos-x64 and windows-x64 →
+    `windows-unsigned` / `windows-sign` / `windows-signed` route the
+    Windows CLI through the central Authenticode service (ADR-017) →
+    `compile` assembles the universal macOS CLI, stages both adopted CLI
+    assets (`stage_cli.py adopt`), runs hosted acceptance with
+    `--require-apple-signing`, then Apple-signs the component → `publish`
+    creates the prefix-free tag and the `webp.zip` release
+    (`release_assets.py --create-tag --publish`). The publication decision
+    (fresh / retry / icon-only re-export) is enforced fail-closed at
+    publication time inside `release_ref.ensure_tag`; the former
+    `release_ref plan` pre-flight report was retired with the workflows
+    that consumed it.
+  - `.github/workflows/ci.yml` — push/PR acceptance plus a `workflow_call`
+    entry point used by `publish.yml`; the job named `4d-acceptance`
+    (id `assembly`) runs the unsigned hosted acceptance per push/PR,
+    gated on repository variable `FOURD_ENABLED=true`.
+  - The release CLI assets are no longer pinned to published CLI GitHub
+    releases (ADR-012 amendment). CI builds the CLI on real runners, the
+    Windows bytes pass the central Authenticode service, and
+    `stage_cli.py adopt` packs the exact bytes into a **per-run ephemeral
+    asset lock** — `4d/cli/asset-lock.json` is no longer committed and
+    each asset's `url` records the GitHub Actions run that built it.
+    Digests still bind the lock to the release revision, so the
+    Dependency-manager contract (ADR-013) keeps its byte-exact guarantees
+    with run-level provenance instead of published-release pinning.
   - Signing is gated two ways and upgrade-only: the component version must
     appear in `4d/release-policy.json` → `apple_notarized_versions`, or the
     caller passes `--require-apple-signing`. Secrets
@@ -271,10 +284,12 @@
 
 # ADR-017 — Windows Authenticode signing via the shared 4D signing service
 
-- **Status:** Accepted for the nonpublishing canary (2026-12-14); release
-  integration is a follow-up gated on a successful canary. Windows x64
-  execution itself remains unverified on this machine (ADR-015) — signing
-  does not change that.
+- **Status:** Accepted for the nonpublishing canary (2026-12-14); canary
+  proven on run 49299258027 (2026-12-15). Amended 2026-12-20: the release
+  path is enrolled — `publish.yml` routes the Windows CLI through the same
+  central service and gates publication on `4d/scripts/sign_windows.py`.
+  Windows x64 execution itself remains unverified on this machine
+  (ADR-015) — signing does not change that.
 - **Context:** The master plan (§14) lists Windows signing as a release
   enhancement to evaluate. `miyako/shadow` already signs `shadow-cli.exe`
   through the central `miyako/4d-windows-signing` repository: a reusable
@@ -292,15 +307,24 @@
     verify artifact layout, evidence provenance and Authenticode binding
     inline (no repository code executes in the verify job). Publishes
     nothing.
-  - `scripts/verify_signed_windows_artifact.py` — the release-time,
-    fail-closed verifier (exact publisher subject, profile EKU, pinned
-    signer/timestamp roots) for a future enrolled release workflow;
-    exercised offline by `4d/tests/test_windows_signing.py`, which also
-    pins the identity constants against the canary workflow.
+  - `scripts/verify_signed_windows_artifact.py` — the fail-closed verifier
+    used by the canary's neighbors (kept for canary-adjacent verification
+    and enrollment tooling), identity-pinned against the canary workflow by
+    `4d/tests/test_windows_signing.py`.
+  - `4d/scripts/sign_windows.py` — the release-time verifier and stage
+    step (2026-12-20, DateTime parity): `verify` re-downloads the signed
+    artifact and checks layout, provenance evidence and Authenticode
+    binding; `stage` additionally rebinds
+    `build/windows-x64/webp-convert.exe.manifest.json` to the signed bytes
+    (original digest recorded in a `windows_signing` block, evidence
+    archived as `webp-convert.exe.signing-evidence.json`) so hosted
+    acceptance sees exactly the bytes that ship. It accepts either caller
+    (`publish.yml` or the canary); both are in the central policy
+    allowlist.
   - Enrollment: the central policy must explicitly allowlist
-    `miyako/webp` (exact caller workflow ref, `workflow_dispatch`, `main`,
-    file `webp-convert.exe`) before any dispatch succeeds; the runbook is
-    `docs/windows-signing.md`.
+    `miyako/webp` (exact caller workflow refs `publish.yml` and
+    `windows-signing.yml`, `main`, file `webp-convert.exe`) before any
+    dispatch succeeds; the runbook is `docs/windows-signing.md`.
 - **Alternatives:** Self-managed code-signing certificate in repo secrets
   (rejected: long-lived key handling, no timestamp-root pinning story,
   agents must never touch secrets); calling Azure Artifact Signing
@@ -309,6 +333,7 @@
 - **Consequences:** Signature availability depends on the central service
   (policy revocation applies to subsequent runs); signed bytes still say
   nothing about build provenance beyond what the evidence binds. The
-  signed executable may only be shipped once a release workflow is itself
-  allowlisted and gates publication on
-  `scripts/verify_signed_windows_artifact.py`.
+  signed executable may only be shipped once the release caller is
+  itself allowlisted and gates publication on
+  `4d/scripts/sign_windows.py` (the release-time verifier), which the
+  `windows-signed` job of `publish.yml` does before hosted acceptance.

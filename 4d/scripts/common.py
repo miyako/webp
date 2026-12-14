@@ -216,8 +216,16 @@ def load_lock(root):
         for field in ("url", "target", "sha256", "manifest_sha256", "binary_sha256"):
             if not isinstance(entry.get(field), str) or not entry[field]:
                 raise PipelineError("asset-lock " + platform + "." + field + " is missing")
-        if not entry["url"].startswith("https://github.com/" + lock["repository"] + "/releases/download/"):
-            raise PipelineError("asset-lock " + platform + " URL must be a repository release asset URL")
+        url = entry["url"]
+        release_url = ("https://github.com/" + lock["repository"] + "/releases/download/")
+        run_url = "https://github.com/" + lock["repository"] + "/actions/runs/"
+        # "unknown" is only produced by a local (non-CI) adoption; the
+        # digests still bind the exact adopted bytes.
+        if (url != "unknown"
+                and not url.startswith(release_url)
+                and not re.fullmatch(re.escape(run_url) + r"\d+", url)):
+            raise PipelineError("asset-lock " + platform + " URL must be a repository release "
+                                "asset URL or the GitHub Actions run that built it")
         if not re.fullmatch(r"[0-9a-f]{64}", entry["sha256"]) \
                 or not re.fullmatch(r"[0-9a-f]{64}", entry["manifest_sha256"]) \
                 or not re.fullmatch(r"[0-9a-f]{64}", entry["binary_sha256"]):

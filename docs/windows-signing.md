@@ -13,8 +13,10 @@ signed executable together with evidence.
 | Piece | Purpose |
 | --- | --- |
 | `.github/workflows/windows-signing.yml` | Nonpublishing canary: build unsigned → central signing → inline verification. Manual dispatch on `main` only. |
-| `scripts/verify_signed_windows_artifact.py` | Release-time, fail-closed verification of a downloaded signed artifact (exact publisher subject, profile EKU, pinned signer/timestamp roots). Not yet wired to a release workflow. |
-| `4d/tests/test_windows_signing.py` | Offline tests for the verifier plus identity pins shared with the canary workflow. |
+| `.github/workflows/publish.yml` | Release path: `windows-unsigned` → central `windows-sign` → `windows-signed` (verify + stage the signed bytes). |
+| `4d/scripts/sign_windows.py` | Release-time, fail-closed verification (`verify`) and staging (`stage`) of the signed artifact: rebinds the build manifest to the signed bytes and archives the evidence. Identity-pinned identically to the canary. |
+| `scripts/verify_signed_windows_artifact.py` | Standalone verifier kept alongside the canary (same identity pins; cross-checked by the tests). |
+| `4d/tests/test_windows_signing.py` | Offline tests for both verifiers plus identity pins shared with the canary workflow. |
 
 ## Caller contract (imposed by the central service)
 
@@ -72,18 +74,28 @@ here).
    scratch job — that `Get-AuthenticodeSignature` reports `Valid` for the
    exact publisher subject before trusting anything further.
 
-## Release integration (follow-up, not implemented)
+## Release integration (implemented 2026-12-20)
 
-Only after a green canary:
+The canary proved the path on run 49299258027 (valid, timestamped,
+correct publisher). The release flow now reuses it:
 
 1. Enroll the actual release workflow ref as
-   `additional_caller_workflow_refs` in the same central policy entry (the
+   `additional_caller_workflow_refs` in the same central policy entry
+   (`miyako/webp/.github/workflows/publish.yml@refs/heads/main`; the
    canary ref stays as the nonpublishing probe).
-2. In that release workflow, gate any publication on
-   `scripts/verify_signed_windows_artifact.py` (same pattern as
-   `miyako/shadow/.github/workflows/build.yml`).
-3. Decide how the signed executable feeds the 4D component asset lock
-   (ADR-013): only a verifier-approved `webp-convert.exe` may be staged.
+2. `publish.yml` routes the CLI through the service: `windows-unsigned`
+   verifies the build manifest and uploads the unsigned PE
+   (`compression-level: 0`), `windows-sign` delegates to the pinned
+   central workflow, and `windows-signed` re-downloads the result and
+   gates on `4d/scripts/sign_windows.py` — `verify` checks layout,
+   provenance and the Authenticode binding, `stage` rebinds
+   `build/windows-x64/webp-convert.exe.manifest.json` to the signed bytes
+   (recording the original digest and evidence hash in a
+   `windows_signing` block) before hosted acceptance and publication see
+   the bytes.
+3. The signed executable feeds the component asset lock
+   (ADR-012/013/016): only a verifier-approved `webp-convert.exe` is
+   adopted, and the evidence hash travels with the manifest.
 
 Revocation: removing this repository from the central policy (or changing
 the allowlisted file list) stops all subsequent runs immediately; cancel

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate release references and plan publication.
+"""Validate release references and manage the release tag.
 
 Port of the audited quickdraw release_ref, re-pointed at the webp 4d/
 config. Component tags are prefix-free SemVer (20.0.0), separate from the
@@ -12,9 +12,10 @@ re-accepted and re-uploaded — so an icon refresh does not require a
 pointless version bump. Every other change to a released version fails
 closed and asks for a version bump.
 
-``plan`` reports the decision (fresh / retry / reexport / skip) as JSON;
 ``ensure_tag`` creates the tag, or fast-forwards it over an icon-only
-re-export, under the same fail-closed rules.
+re-export, under the same fail-closed rules (the publication decision is
+enforced here at publication time; the former ``plan`` pre-flight report
+was retired with the 4d-build workflow it served).
 """
 import argparse
 import json
@@ -35,7 +36,6 @@ REPOSITORY = r"[A-Za-z0-9_.-]+/[A-Za-z0-9_-]+"
 # version instead of bumping it. Keep this list minimal: anything shipped
 # in the component archive must force a version bump.
 REEXPORT_ALLOWED = ("assets/logo.png",)
-INTENTS = ("auto", "publish", "reexport")
 
 
 def validate_tag(tag):
@@ -210,39 +210,6 @@ def classify(state, revision, changes):
                      "4d/package.json and 4d/template.json")
 
 
-def plan(root, repository, tag, revision, intent="auto"):
-    """Decide how this run publishes; never mutates tags or releases."""
-    if intent not in INTENTS:
-        raise ValueError("unknown publication intent: " + str(intent))
-    root = Path(root).resolve()
-    validate_tag(tag)
-    validate_repository(repository)
-    config(root)
-    require_main()
-    revision = resolve_revision(root, revision)
-    if head_commit(root) != revision:
-        raise ValueError("release planning requires the checkout at the release revision")
-    state = read_state(root, repository, tag)
-    changes = []
-    if state["tag_commit"] is not None and state["tag_commit"] != revision:
-        fetch_tag(root, tag)
-        if tag_commit(root, tag) != state["tag_commit"]:
-            raise ValueError("the remote release tag changed while planning")
-        if not is_ancestor(root, state["tag_commit"], revision):
-            raise ValueError("the published tag " + tag + " is not an ancestor of "
-                             + revision + "; it cannot be re-exported from this source")
-        changes = changed_paths(root, state["tag_commit"], revision)
-    result = {"tag": tag, "mode": classify(state, revision, changes), "intent": intent,
-              "revision": revision, "tag_commit": state["tag_commit"],
-              "release": state["release"], "changed_files": changes,
-              "allowed_reexport_paths": list(REEXPORT_ALLOWED)}
-    if intent == "reexport" and result["mode"] == "fresh":
-        result["mode"] = "skip"
-        result["reason"] = ("component version " + tag + " has not been released yet; "
-                            "an icon-only push only re-exports an existing release")
-    return result
-
-
 def create_tag(root, repository, tag, revision):
     require_main()
     validate_repository(repository)
@@ -315,11 +282,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=ROOT)
     commands = parser.add_subparsers(dest="command", required=True)
-    planner = commands.add_parser("plan", help="print the publication decision as JSON")
-    planner.add_argument("--repository", required=True)
-    planner.add_argument("--tag", required=True)
-    planner.add_argument("--sha", required=True)
-    planner.add_argument("--intent", choices=INTENTS, default="auto")
     availability = commands.add_parser("available")
     availability.add_argument("--repository", required=True)
     availability.add_argument("--tag", required=True)
@@ -328,10 +290,7 @@ def main():
     verifier.add_argument("--expected-sha", required=True)
     args = parser.parse_args()
     try:
-        if args.command == "plan":
-            print(json.dumps(plan(args.root, args.repository, args.tag, args.sha,
-                                  args.intent), indent=2, sort_keys=True))
-        elif args.command == "available":
+        if args.command == "available":
             require_main()
             available(args.root, args.repository, args.tag)
             print("Release tag and GitHub release are available.")

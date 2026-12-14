@@ -6,9 +6,12 @@
 # build date, SHA-256, dependency inventory (Cargo.lock), and license
 # inventory (cargo metadata; requires jq).
 #
-# Usage: scripts/release-manifest.sh [path-to-binary] [output-dir]
+# Usage: scripts/release-manifest.sh [path-to-binary] [output-dir] [target]
 #   binary defaults to target/release/webp-convert(.exe on Windows)
 #   output defaults to manifests/ under the repo root (created)
+#   target overrides the recorded target triple (default: the rustc host,
+#   detected as universal2-apple-darwin for a lipo'd fat binary). Pass it
+#   explicitly when recording a cross-built single-arch binary.
 #
 # Notes:
 #   - The binary must already be built for the target you want recorded.
@@ -18,6 +21,7 @@ set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 BIN="${1:-}"
 OUT_DIR="${2:-$ROOT/manifests}"
+TARGET_OVERRIDE="${3:-}"
 
 if [ -z "$BIN" ]; then
     case "$(uname -s)" in
@@ -47,6 +51,9 @@ if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
     DIRTY="-dirty"
 fi
 TARGET="$(rustc -vV | sed -n 's/^host: //p')"
+if [ -n "$TARGET_OVERRIDE" ]; then
+    TARGET="$TARGET_OVERRIDE"
+fi
 # A lipo'd universal macOS binary is not the host triple; record it as the
 # rust-analyzer-style universal2 target so its manifest doesn't collide with
 # the single-arch manifest of the same host.

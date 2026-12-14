@@ -1,0 +1,316 @@
+name: publish
+
+# One-button release, DateTime-style. Dispatch with a bump mode; the
+# workflow computes the next prefix-free component version, commits
+# "Release X.Y.Z" to main, builds the CLI on real runners through ci.yml,
+# signs the Windows CLI through the central service, assembles, Apple-signs
+# and notarizes the component on macOS, and publishes the GitHub release.
+#
+# Signing policy (fail-closed):
+#   - Windows: webp-convert.exe is signed through the pinned reusable
+#     miyako/4d-windows-signing workflow; the evidence is verified against
+#     the central policy before anything is shipped.
+#   - macOS: the component version opts into Apple Developer ID signing +
+#     notarization via 4d/release-policy.json (apple_notarized_versions,
+#     appended by 4d/scripts/bump_release.py). The release job refuses to
+#     publish when the version is not opted in.
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: SemVer part to bump for this release
+        type: choice
+        required: true
+        default: patch
+        options:
+          - patch
+          - minor
+          - major
+
+permissions: {}
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Bump the version and commit the release commit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      source_sha: ${{ steps.release.outputs.source_sha }}
+      release_tag: ${{ steps.release.outputs.release_tag }}
+      apple_signing: ${{ steps.release.outputs.apple_signing }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Plan the next release version
+        id: plan
+        run: |
+          git fetch --tags --force origin '+refs/tags/*:refs/tags/*'
+          python 4d/scripts/bump_release.py next --mode "${{ inputs.mode }}"
+      - name: Record the planned version
+        run: echo "${{ steps.plan.outputs.version }}" > .release-version
+      - name: Reserve the release tag and release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python 4d/scripts/release_ref.py available --repository "$GITHUB_REPOSITORY" --tag "$(cat .release-version)"
+      - name: Apply the version bump
+        run: python 4d/scripts/bump_release.py apply --version "$(cat .release-version)" --stage
+      - name: Commit and push the release commit
+        id: release
+        run: |
+          VERSION="$(cat .release-version)"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Release $VERSION"
+          git push origin main
+          SOURCE_SHA="$(git rev-parse HEAD)"
+          echo "source_sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+          echo "release_tag=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Apple signing policy for $VERSION:"
+          python 4d/scripts/sign_release.py policy
+      - name: Require Apple signing for this release
+        run: |
+          if [ "${{ steps.release.outputs.apple_signing }}" != "true" ]; then
+            echo "the release version is not opted into Apple notarization; publishing an unsigned macOS CLI is not allowed" >&2
+            exit 1
+          fi
+
+  native:
+    name: Build the CLI on all targets
+    needs: version
+    uses: ./.github/workflows/ci.yml
+    with:
+      source_sha: ${{ needs.version.outputs.source_sha }}
+      release_call: true
+
+  windows-unsigned:
+    name: Verify and forward the unsigned Windows CLI
+    needs: [version, native]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+      artifact-digest: ${{ steps.unsigned.outputs.artifact-digest }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: cli-windows-x64
+          path: build/windows-x64
+      - name: Verify the built Windows CLI provenance for this release revision
+        shell: python
+        run: |
+          import hashlib, json, os, sys
+          from pathlib import Path
+          manifest = json.loads(Path("build/windows-x64/webp-convert.manifest.json").read_text())
+          if manifest.get("target") != "windows-x64":
+              sys.exit("the Windows CLI manifest names an unexpected target")
+          if manifest.get("commit") != os.environ["RELEASE_SHA"]:
+              sys.exit("the Windows CLI manifest does not record the release revision")
+          binary = Path("build/windows-x64/webp-convert.exe")
+          digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+          if digest != manifest["binary"]["sha256"]:
+              sys.exit("the Windows CLI binary does not match its manifest digest")
+          if manifest.get("windows_signing"):
+              sys.exit("the unsigned Windows CLI already carries a signing block")
+          print("unsigned provenance verified:", digest)
+        env:
+          RELEASE_SHA: ${{ needs.version.outputs.source_sha }}
+      - name: Upload the raw unsigned Windows executable
+        id: unsigned
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-unsigned-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/windows-x64/webp-convert.exe
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  windows-sign:
+    name: Sign the Windows CLI through the central service
+    needs: windows-unsigned
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    uses: miyako/4d-windows-signing/.github/workflows/sign-windows.yml@64b109de5473650452815bffe045dc2006abfaf4
+    with:
+      unsigned-artifact-id: ${{ needs.windows-unsigned.outputs.artifact-id }}
+      unsigned-artifact-digest: ${{ needs.windows-unsigned.outputs.artifact-digest }}
+
+  windows-signed:
+    name: Verify and stage the centrally signed Windows CLI
+    needs: [version, windows-unsigned, windows-sign]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.version.outputs.source_sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          artifact-ids: ${{ needs.windows-sign.outputs.signed-artifact-id }}
+          path: signed-artifact
+          merge-multiple: true
+      - name: Verify central signing evidence and stage the signed executable
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNED_ARTIFACT_ID: ${{ needs.windows-sign.outputs.signed-artifact-id }}
+          SIGNED_ARTIFACT_DIGEST: ${{ needs.windows-sign.outputs.signed-artifact-digest }}
+          UNSIGNED_ARTIFACT_ID: ${{ needs.windows-unsigned.outputs.artifact-id }}
+          UNSIGNED_ARTIFACT_DIGEST: ${{ needs.windows-unsigned.outputs.artifact-digest }}
+        run: python 4d/scripts/sign_windows.py stage --root . --download signed-artifact
+      - name: Upload the verified signed Windows CLI
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: cli-windows-x64-signed
+          path: build/windows-x64/*
+          if-no-files-found: error
+          retention-days: 7
+
+  compile:
+    name: Assemble, Apple-sign and accept the component
+    needs: [version, native, windows-signed]
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      FOURD_ENABLED: ${{ vars.FOURD_ENABLED }}
+      TOOL4D_URL: ${{ vars.TOOL4D_URL }}
+      TOOL4D_SHA256: ${{ vars.TOOL4D_SHA256 }}
+      RELEASE_TAG: ${{ needs.version.outputs.release_tag }}
+      RELEASE_SHA: ${{ needs.version.outputs.source_sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.version.outputs.source_sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Release preconditions
+        run: |
+          if [ "$FOURD_ENABLED" != "true" ]; then
+            echo "releases require the FOURD_ENABLED repository variable to be true" >&2
+            exit 1
+          fi
+          python 4d/scripts/ci_config.py validate --release --tag "$RELEASE_TAG"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: cli-macos-arm64
+          path: build/macos-arm64
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: cli-macos-x64
+          path: build/macos-x64
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: cli-windows-x64-signed
+          path: build/windows-x64
+      - name: Assemble the universal macOS CLI (ADR-015)
+        run: |
+          mkdir -p target/universal
+          lipo -create -output target/universal/webp-convert \
+            build/macos-arm64/webp-convert build/macos-x64/webp-convert
+          lipo -info target/universal/webp-convert
+          otool -L target/universal/webp-convert
+      - name: Universal release manifest
+        run: |
+          scripts/release-manifest.sh target/universal/webp-convert build/universal universal2-apple-darwin
+          mv build/universal/webp-convert-*.manifest.json build/universal/webp-convert.manifest.json
+          rm -f build/universal/webp-convert-*.manifest.json.sha256
+      - name: Adopt the CLI assets into the asset lock (signed Windows build)
+        run: |
+          python 4d/scripts/stage_cli.py adopt --platform macos \
+            --binary target/universal/webp-convert \
+            --manifest build/universal/webp-convert.manifest.json
+          python 4d/scripts/stage_cli.py adopt --platform windows \
+            --binary build/windows-x64/webp-convert.exe \
+            --manifest build/windows-x64/webp-convert.manifest.json \
+            --evidence build/windows-x64/webp-convert.exe.signing-evidence.json
+      - name: Download SHA-256-pinned tool4d
+        run: python 4d/scripts/ci_config.py download-tool4d
+      - name: Sign, notarize, staple and accept the exact final ZIP
+        env:
+          APPLE_DEVELOPER_ID_CERTIFICATE: ${{ secrets.APPLE_DEVELOPER_ID_CERTIFICATE }}
+          APPLE_DEVELOPER_ID_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_CERTIFICATE_PASSWORD }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+          NOTARYTOOL_APPLE_ID: ${{ secrets.NOTARYTOOL_APPLE_ID }}
+          NOTARYTOOL_TEAM_ID: ${{ secrets.NOTARYTOOL_TEAM_ID }}
+          NOTARYTOOL_PASSWORD: ${{ secrets.NOTARYTOOL_PASSWORD }}
+          CODESIGN_APPLE_ID: ${{ secrets.CODESIGN_APPLE_ID }}
+        run: >-
+          python 4d/scripts/accept_hosted.py --repository "$GITHUB_REPOSITORY"
+          --tool4d 4d/.tools/tool4d.app/Contents/MacOS/tool4d --tag "$RELEASE_TAG"
+          --require-apple-signing
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: compiled-release
+          path: |
+            4d/dist/webp.zip
+            4d/dist/webp.acceptance.json
+            4d/dist/webp.dmg
+            4d/dist/webp-signing.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Preserve 4D diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-diagnostics-${{ github.run_id }}
+          path: |
+            4d/build/*.json
+            4d/build/**/*.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+  publish:
+    name: Create the tag and publish the release
+    needs: [version, compile]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ needs.version.outputs.release_tag }}
+      RELEASE_SHA: ${{ needs.version.outputs.source_sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.version.outputs.source_sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: compiled-release
+          path: 4d/dist
+      - name: Publish the verified release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python 4d/scripts/release_assets.py \
+            --repository "$GITHUB_REPOSITORY" \
+            --tag "$RELEASE_TAG" \
+            --sha "$RELEASE_SHA" \
+            --require-apple-signing \
+            --create-tag \
+            --publish

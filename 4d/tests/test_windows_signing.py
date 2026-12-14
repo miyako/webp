@@ -16,6 +16,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
@@ -326,6 +327,114 @@ class VerifyArtifactFiles(unittest.TestCase):
         write_artifact(self.root(), original, signed, payload)
         with self.assertRaises(ValueError):
             self.run_verify(self.root())
+
+
+SCRIPTS_4D = Path(__file__).resolve().parents[1] / "scripts"
+sys.path.insert(0, str(SCRIPTS_4D))
+
+import sign_windows  # noqa: E402  (sys.path is prepared above)
+
+
+class ReleaseSignerIdentityPins(unittest.TestCase):
+    """4d/scripts/sign_windows.py must stay pinned identically to the canary
+    verifier and the canary workflow, so a re-pin cannot slip past one file."""
+
+    def test_shared_identity_matches_the_canary_verifier(self):
+        self.assertEqual(sign_windows.REPOSITORY, verifier.REPOSITORY)
+        self.assertEqual(sign_windows.REPOSITORY_ID, verifier.REPOSITORY_ID)
+        self.assertEqual(sign_windows.OWNER_ID, verifier.OWNER_ID)
+        self.assertEqual(sign_windows.CENTRAL_WORKFLOW, verifier.CENTRAL_WORKFLOW)
+        self.assertEqual(sign_windows.CENTRAL_POLICY, verifier.CENTRAL_POLICY)
+        self.assertEqual(sign_windows.PUBLISHER_SUBJECT, verifier.PUBLISHER_SUBJECT)
+        self.assertEqual(sign_windows.PROFILE_EKU, verifier.PROFILE_EKU)
+        self.assertEqual(sign_windows.SIGNER_ROOT_SHA256, verifier.SIGNER_ROOT_SHA256)
+        self.assertEqual(sign_windows.TIMESTAMP_ROOT_SHA256, verifier.TIMESTAMP_ROOT_SHA256)
+
+    def test_caller_workflows_cover_canary_and_publish(self):
+        self.assertEqual(
+            sign_windows.CALLER_WORKFLOWS,
+            (
+                "miyako/webp/.github/workflows/publish.yml@refs/heads/main",
+                "miyako/webp/.github/workflows/windows-signing.yml@refs/heads/main",
+            ),
+        )
+
+    def test_pe_detector_agrees_with_the_verifier(self):
+        self.assertTrue(sign_windows._is_pe(ORIGINAL))
+        self.assertTrue(sign_windows._is_pe(SIGNED))
+        self.assertFalse(sign_windows._is_pe(b"MZ short"))
+
+
+class RebindSignedExecutable(unittest.TestCase):
+    """stage must rebind the built manifest to the signed bytes and carry
+    the evidence; the API/network lookups stay unexercised here."""
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name)
+        self.addCleanup(self.temporary.cleanup)
+
+    def prepare(self, manifest_overrides=None):
+        build = self.root / "build" / "windows-x64"
+        build.mkdir(parents=True)
+        executable = build / "webp-convert.exe"
+        executable.write_bytes(ORIGINAL)
+        executable.chmod(0o755)
+        manifest = {
+            "manifest_schema": "webp-convert-release-manifest/1",
+            "cli_version": "1.0.0",
+            "commit": HEAD_SHA,
+            "target": "windows-x64",
+            "binary": {"path": "build/windows-x64/webp-convert.exe",
+                       "sha256": ORIGINAL_SHA, "size_bytes": len(ORIGINAL)},
+        }
+        manifest.update(manifest_overrides or {})
+        (build / "webp-convert.exe.manifest.json").write_text(
+            json.dumps(manifest), encoding="utf-8")
+        download = self.root / "download"
+        write_artifact(download, ORIGINAL, SIGNED,
+                       evidence(ORIGINAL_SHA, SIGNED_SHA))
+        return executable, download
+
+    def run_rebind(self, download, env_overrides=None):
+        environment = {"GITHUB_SHA": HEAD_SHA}
+        environment.update(env_overrides or {})
+        with mock.patch.dict(sign_windows.os.environ, environment):
+            return sign_windows.rebind(self.root, download, evidence(ORIGINAL_SHA, SIGNED_SHA))
+
+    def test_rebinds_manifest_and_copies_evidence(self):
+        executable, download = self.prepare()
+        manifest = self.run_rebind(download)
+        self.assertEqual(manifest["binary"]["sha256"], SIGNED_SHA)
+        self.assertEqual(executable.read_bytes(), SIGNED)
+        signing = manifest["windows_signing"]
+        self.assertEqual(signing["original_binary_sha256"], ORIGINAL_SHA)
+        self.assertEqual(signing["policy_sha"], POLICY_SHA)
+        evidence_file = executable.with_name(executable.name + ".signing-evidence.json")
+        self.assertEqual(
+            hashlib.sha256(evidence_file.read_bytes()).hexdigest(),
+            hashlib.sha256((download / "evidence.json").read_bytes()).hexdigest(),
+        )
+
+    def test_rejects_manifest_from_another_commit(self):
+        executable, download = self.prepare({"commit": "a" * 40})
+        with self.assertRaises(ValueError):
+            self.run_rebind(download)
+        self.assertEqual(executable.read_bytes(), ORIGINAL)
+
+    def test_rejects_manifest_from_another_target(self):
+        executable, download = self.prepare({"target": "macos-universal"})
+        with self.assertRaises(ValueError):
+            self.run_rebind(download)
+        self.assertEqual(executable.read_bytes(), ORIGINAL)
+
+    def test_rejects_unsigned_build_bytes(self):
+        executable, download = self.prepare({"binary": {
+            "path": "build/windows-x64/webp-convert.exe",
+            "sha256": "0" * 64, "size_bytes": len(ORIGINAL)}})
+        with self.assertRaises(ValueError):
+            self.run_rebind(download)
+        self.assertEqual(executable.read_bytes(), ORIGINAL)
 
 
 if __name__ == "__main__":

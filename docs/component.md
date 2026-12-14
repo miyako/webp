@@ -164,12 +164,15 @@ End for each
 
 ## Capabilities and CLI compatibility
 
-Capabilities are read from the pinned CLI at runtime
-(`capabilities()`); do not hard-code the format matrix. The component
-pins CLI **webp-convert v1.0.0** through `cli/asset-lock.json` — exact
-source commit and SHA-256 for ZIP, manifest and executable. Component
-minor releases (e.g. 20.1.0) may pin a newer CLI; the CLI's own version
-ladder (`v1.x`) is visible in `version()`.
+Capabilities are read from the bundled CLI at runtime
+(`capabilities()`); do not hard-code the format matrix. Since component
+20.0.4 the release workflow builds, signs and adopts the CLI bytes
+directly in CI; the release-time asset lock (uncommitted, per-run)
+records the exact source commit and SHA-256 for ZIP, manifest and
+executable, with the digest embedded in `Resources/webp-assets.json`
+(ADR-012 amendment, ADR-016). Component minor releases may bundle a
+newer CLI; the CLI's own version ladder (`v1.x`) is visible in
+`version()`.
 
 ## File mode vs Blob mode
 

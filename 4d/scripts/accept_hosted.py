@@ -88,6 +88,11 @@ def fetch_pinned_cli_assets(root):
             continue
         if any(path.is_symlink() for path in [archive, *archive.parents]):
             raise PipelineError("asset cache path must not traverse symlinks: " + str(archive))
+        if not entry["url"].startswith(
+                "https://github.com/" + lock["repository"] + "/releases/download/"):
+            raise PipelineError("adopted CLI asset is missing locally and its provenance URL "
+                                "is not a downloadable release asset; run stage_cli adopt: "
+                                + str(archive))
         staging = archive.with_name(archive.name + ".downloading")
         staging.parent.mkdir(parents=True, exist_ok=True)
         try:

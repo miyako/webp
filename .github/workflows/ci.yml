@@ -4,23 +4,52 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Exact commit to check out (defaults to the dispatched SHA)
+        required: false
+        type: string
+  workflow_call:
+    inputs:
+      source_sha:
+        description: Exact commit to check out (defaults to the caller SHA)
+        required: false
+        type: string
+      release_call:
+        description: True when invoked by the publish workflow
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.ref }}-${{ inputs.source_sha || github.sha }}
+  cancel-in-progress: ${{ inputs.release_call != true }}
+
+env:
+  CARGO_TERM_COLOR: always
 
 jobs:
   checks:
-    # fast lane: format, clippy, tests on the dev platform
-    runs-on: macos-15
+    # fast lane: format, clippy, tests on one platform + the offline
+    # release-pipeline unit tests
+    if: inputs.release_call != true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Release policy tests
-        # Offline: the fresh/retry/icon-only-re-export decision must never
-        # reuse a published version for a real source change.
+      - name: Release pipeline tests
+        # Offline: version bump, asset adoption, and signing evidence
+        # verification must hold before any runner executes them for real.
         run: python3 -m unittest discover -s 4d/tests -p 'test_*.py' -v
       - name: Install pinned toolchain
         run: rustup toolchain install 1.100.0 --component clippy,rustfmt
@@ -30,72 +59,160 @@ jobs:
         run: cargo +1.100.0 clippy --workspace --all-targets -- -D warnings
       - name: Tests
         run: cargo +1.100.0 test --workspace
-      - name: Release build
-        run: cargo +1.100.0 build --release
 
-  build-native:
+  native:
     # The portability claim (ADR-015) rests on shipping fully static
-    # libwebp; verify per-platform release builds actually link.
+    # libwebp; verify per-platform release builds actually link and run,
+    # then publish the binary + its release manifest as artifacts for the
+    # assembly and publish workflows.
+    name: native (${{ matrix.target }})
+    needs: checks
+    if: always() && (needs.checks.result == 'success' || needs.checks.result == 'skipped')
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15 # arm64; cross-builds x86_64 and lipos the Universal
-          - os: windows-2022
+          - runner: macos-15
+            target: macos-arm64
+            triple: aarch64-apple-darwin
+            tests: true
+          - runner: macos-15
+            target: macos-x64
+            triple: x86_64-apple-darwin
+            tests: false
+          - runner: windows-2022
+            target: windows-x64
             triple: x86_64-pc-windows-msvc
-    runs-on: ${{ matrix.os }}
+            tests: true
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      CLI_TARGET: ${{ matrix.target }}
+      CLI_TRIPLE: ${{ matrix.triple }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+          persist-credentials: false
       - name: Install pinned toolchain
         shell: bash
         run: |
           rustup toolchain install 1.100.0
-          if [ "${{ runner.os }}" = "macOS" ]; then
-            rustup target add x86_64-apple-darwin
-          else
-            rustup target add ${{ matrix.triple }}
-          fi
-      - name: Build native + Universal (macOS, ADR-015)
-        if: runner.os == 'macOS'
+          rustup target add "$CLI_TRIPLE"
+      - name: Build (${{ matrix.triple }})
+        shell: bash
+        run: cargo +1.100.0 build --release --target "$CLI_TRIPLE"
+      - name: Smoke test (linked formats + a real capability report)
         shell: bash
         run: |
-          cargo +1.100.0 build --release
-          mv target/release/webp-convert target/release/webp-convert-arm64
-          cargo +1.100.0 build --release --target x86_64-apple-darwin
-          lipo -create -output target/release/webp-convert \
-            target/release/webp-convert-arm64 \
-            target/x86_64-apple-darwin/release/webp-convert
-          lipo -info target/release/webp-convert
-          otool -L target/release/webp-convert
-      - name: Build (Windows)
-        if: runner.os == 'Windows'
-        shell: bash
-        run: cargo +1.100.0 build --release --target x86_64-pc-windows-msvc
-      - name: Smoke test (linked formats + a real conversion)
-        shell: bash
-        run: |
-          if [ "${{ runner.os }}" = "Windows" ]; then
-            BIN=target/x86_64-pc-windows-msvc/release/webp-convert.exe
-          else
-            BIN=target/release/webp-convert
-          fi
+          BIN="target/$CLI_TRIPLE/release/webp-convert"
+          [ "$RUNNER_OS" = "Windows" ] && BIN="$BIN.exe"
           "$BIN" formats
           "$BIN" capabilities --json
-      - name: Conversion tests (run the real decoder/encoder suite natively)
+      - name: Conversion tests (run the real decoder/encoder suite on this target)
+        if: matrix.tests
         shell: bash
-        run: cargo +1.100.0 test -p webp-convert --test matrix --test streams
-          --test advanced --test metadata --release
+        run: cargo +1.100.0 test -p webp-convert --target "$CLI_TRIPLE" --release
+          --test matrix --test streams --test advanced --test metadata
+      - name: Release manifest
+        shell: bash
+        run: |
+          BIN="target/$CLI_TRIPLE/release/webp-convert"
+          [ "$RUNNER_OS" = "Windows" ] && BIN="$BIN.exe"
+          scripts/release-manifest.sh "$BIN" "build/$CLI_TARGET" "$CLI_TRIPLE"
+          mv "build/$CLI_TARGET"/webp-convert-*.manifest.json "build/$CLI_TARGET/webp-convert.manifest.json"
+          rm -f "build/$CLI_TARGET"/webp-convert-*.manifest.json.sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: cli-${{ matrix.target }}
+          path: build/${{ matrix.target }}/*
+          if-no-files-found: error
+          retention-days: 7
 
-  acceptance-4d:
-    # Hosted 4D component acceptance; gated on a repository variable the
-    # owner sets (vars.FOURD_ENABLED == 'true'). On forks or when unset the
-    # job is skipped. See .github/workflows/4d.yml.
+  assembly:
+    # Hosted 4D component acceptance without publication: assemble the
+    # universal macOS CLI from the two single-arch builds, adopt both
+    # platform binaries into the asset lock, and run the full local
+    # pipeline plus hosted 4D compile on a macOS ARM64 runner.
+    # Replaces the former 4d.yml reusable acceptance workflow.
+    # Gated on a repository variable the owner sets (vars.FOURD_ENABLED).
     # Note: job IDs must start with a letter/underscore — '4d-acceptance'
     # would invalidate the entire workflow file (zero jobs, silent parse
     # failure, see rejected run 44876802506).
-    needs: checks
-    if: vars.FOURD_ENABLED == 'true'
-    uses: ./.github/workflows/4d.yml
-    with:
-      source_sha: ${{ github.sha }}
-    secrets: inherit
+    name: 4d-acceptance
+    needs: native
+    if: vars.FOURD_ENABLED == 'true' && github.ref_type != 'tag' && !inputs.release_call
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      FOURD_ENABLED: ${{ vars.FOURD_ENABLED }}
+      TOOL4D_URL: ${{ vars.TOOL4D_URL }}
+      TOOL4D_SHA256: ${{ vars.TOOL4D_SHA256 }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: cli-macos-arm64
+          path: build/macos-arm64
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: cli-macos-x64
+          path: build/macos-x64
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: cli-windows-x64
+          path: build/windows-x64
+      - name: Assemble the universal macOS CLI (ADR-015)
+        shell: bash
+        run: |
+          mkdir -p target/universal
+          lipo -create -output target/universal/webp-convert \
+            build/macos-arm64/webp-convert build/macos-x64/webp-convert
+          lipo -info target/universal/webp-convert
+          otool -L target/universal/webp-convert
+      - name: Universal release manifest
+        shell: bash
+        run: |
+          scripts/release-manifest.sh target/universal/webp-convert build/universal universal2-apple-darwin
+          mv build/universal/webp-convert-*.manifest.json build/universal/webp-convert.manifest.json
+          rm -f build/universal/webp-convert-*.manifest.json.sha256
+      - name: Adopt the CLI assets into the asset lock (unsigned CI build)
+        run: |
+          python 4d/scripts/stage_cli.py adopt --platform macos \
+            --binary target/universal/webp-convert \
+            --manifest build/universal/webp-convert.manifest.json
+          python 4d/scripts/stage_cli.py adopt --platform windows \
+            --binary build/windows-x64/webp-convert.exe \
+            --manifest build/windows-x64/webp-convert.manifest.json \
+            --allow-unsigned
+      - name: Download SHA-256-pinned tool4d
+        run: python 4d/scripts/ci_config.py download-tool4d
+      - name: Build and accept an inspectable compiled component without publication
+        run: >-
+          python 4d/scripts/accept_hosted.py --repository "$GITHUB_REPOSITORY"
+          --tool4d 4d/.tools/tool4d.app/Contents/MacOS/tool4d
+      - name: Upload the compiled component
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: compiled-component
+          path: |
+            4d/dist/webp.zip
+            4d/dist/webp.acceptance.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Preserve 4D diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: component-acceptance-diagnostics-${{ github.run_id }}
+          path: |
+            4d/build/*.json
+            4d/build/**/*.log
+          if-no-files-found: ignore
+          retention-days: 7

@@ -42,7 +42,8 @@ PROFILE_EKU = "1.3.6.1.4.1.311.97.463203905.194164305.189419576.777365369"
 SIGNER_ROOT_SHA256 = "5367f20c7ade0e2bca790915056d086b720c33c1fa2a2661acf787e3292e1270"
 TIMESTAMP_ROOT_SHA256 = SIGNER_ROOT_SHA256
 MANIFEST_SCHEMA = "webp-convert-release-manifest/1"
-WINDOWS_TARGET = "windows-x64"
+WINDOWS_PLATFORM_DIR = "windows-x64"   # build layout directory (platform alias)
+WINDOWS_TARGET = "x86_64-pc-windows-msvc"  # manifest target field (rustc triple)
 
 
 def _fail(message):
@@ -199,7 +200,7 @@ def _verify_artifact_files(root, expected):
 
 def _load_build_manifest(root):
     """The native build manifest emitted beside the unsigned Windows CLI."""
-    path = root / "build" / WINDOWS_TARGET / "webp-convert.exe.manifest.json"
+    path = root / "build" / WINDOWS_PLATFORM_DIR / "webp-convert.exe.manifest.json"
     if path.is_symlink() or not path.is_file():
         _fail("the Windows CLI build manifest is missing: " + str(path))
     manifest = json.loads(path.read_text(encoding="utf-8"))
@@ -220,7 +221,7 @@ def rebind(root, download, evidence):
     """Replace the built Windows CLI with the verified signed bytes and rebind the manifest."""
     root = Path(root).resolve()
     name = "webp-convert.exe"
-    build = root / "build" / WINDOWS_TARGET
+    build = root / "build" / WINDOWS_PLATFORM_DIR
     if any(path.is_symlink() for path in [build, *build.parents]):
         _fail("Windows CLI build directory must not traverse symlinks")
     executable = build / name

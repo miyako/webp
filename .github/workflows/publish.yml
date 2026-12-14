@@ -118,7 +118,7 @@ jobs:
           import hashlib, json, os, sys
           from pathlib import Path
           manifest = json.loads(Path("build/windows-x64/webp-convert.manifest.json").read_text())
-          if manifest.get("target") != "windows-x64":
+          if manifest.get("target") != "x86_64-pc-windows-msvc":
               sys.exit("the Windows CLI manifest names an unexpected target")
           if manifest.get("commit") != os.environ["RELEASE_SHA"]:
               sys.exit("the Windows CLI manifest does not record the release revision")

@@ -136,12 +136,12 @@ class StageCliTests(unittest.TestCase):
         binary = self.pipeline.build("windows-x64/webp-convert.exe", pe())
         with self.assertRaises(Exception):
             self.pipeline.adopt("windows", binary,
-                                manifest(binary, target="windows-x64"))
+                                manifest(binary, target="x86_64-pc-windows-msvc"))
         with self.assertRaises(Exception):
             self.pipeline.adopt("windows", binary,
-                                manifest(binary, target="windows-x64"), evidence=b"{}")
+                                manifest(binary, target="x86_64-pc-windows-msvc"), evidence=b"{}")
         lock = self.pipeline.adopt("windows", binary,
-                                   manifest(binary, target="windows-x64"),
+                                   manifest(binary, target="x86_64-pc-windows-msvc"),
                                    allow_unsigned=True)
         self.assertEqual(lock["assets"]["windows"]["signed"], False)
 
@@ -152,7 +152,7 @@ class StageCliTests(unittest.TestCase):
             "evidence_sha256": hashlib.sha256(EVIDENCE).hexdigest(),
         }
         lock = self.pipeline.adopt("windows", binary,
-                                   manifest(binary, target="windows-x64", signing=signing),
+                                   manifest(binary, target="x86_64-pc-windows-msvc", signing=signing),
                                    evidence=EVIDENCE)
         entry = lock["assets"]["windows"]
         self.assertEqual(entry["signed"], True)
@@ -168,14 +168,14 @@ class StageCliTests(unittest.TestCase):
                    "evidence_sha256": "1" * 64}
         with self.assertRaises(Exception):
             self.pipeline.adopt("windows", binary,
-                                manifest(binary, target="windows-x64", signing=signing),
+                                manifest(binary, target="x86_64-pc-windows-msvc", signing=signing),
                                 evidence=EVIDENCE)
 
     def test_adopt_rejects_a_manifest_from_another_revision_or_target(self):
         binary = self.pipeline.build("windows-x64/webp-convert.exe", pe())
         with self.assertRaises(Exception):
             self.pipeline.adopt("windows", binary,
-                                manifest(binary, target="windows-x64",
+                                manifest(binary, target="x86_64-pc-windows-msvc",
                                          signing={"original_binary_sha256": "0" * 64,
                                                   "evidence_sha256": "1" * 64}),
                                 evidence=EVIDENCE)
@@ -188,7 +188,7 @@ class StageCliTests(unittest.TestCase):
         binary = self.pipeline.build("windows-x64/webp-convert.exe", pe())
         with self.assertRaises(Exception):
             self.pipeline.adopt("windows", binary,
-                                manifest(pe() + b"tail", target="windows-x64"),
+                                manifest(pe() + b"tail", target="x86_64-pc-windows-msvc"),
                                 allow_unsigned=True)
 
     def test_adopt_macos_requires_a_universal_binary_before_any_execution(self):
@@ -201,7 +201,7 @@ class StageCliTests(unittest.TestCase):
     def test_adopt_lock_shape_and_public_provenance(self):
         binary = self.pipeline.build("windows-x64/webp-convert.exe", pe())
         self.pipeline.adopt("windows", binary,
-                            manifest(binary, target="windows-x64"), allow_unsigned=True)
+                            manifest(binary, target="x86_64-pc-windows-msvc"), allow_unsigned=True)
         lock = load_lock(self.pipeline.four_d)
         public = stage_cli.public_lock(lock)
         self.assertEqual(public["repository"], REPOSITORY)
@@ -213,14 +213,14 @@ class StageCliTests(unittest.TestCase):
     def test_adopt_rejects_a_conflicting_existing_lock(self):
         binary = self.pipeline.build("windows-x64/webp-convert.exe", pe())
         self.pipeline.adopt("windows", binary,
-                            manifest(binary, target="windows-x64"), allow_unsigned=True)
+                            manifest(binary, target="x86_64-pc-windows-msvc"), allow_unsigned=True)
         stale = self.pipeline.lock()
         stale["version"] = "9.9.9"
         (self.pipeline.four_d / "cli" / "asset-lock.json").write_text(
             json.dumps(stale), encoding="utf-8")
         with self.assertRaises(Exception):
             self.pipeline.adopt("windows", binary,
-                                manifest(binary, target="windows-x64"), allow_unsigned=True)
+                                manifest(binary, target="x86_64-pc-windows-msvc"), allow_unsigned=True)
 
 
 if __name__ == "__main__":

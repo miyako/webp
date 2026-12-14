@@ -384,7 +384,7 @@ class RebindSignedExecutable(unittest.TestCase):
             "manifest_schema": "webp-convert-release-manifest/1",
             "cli_version": "1.0.0",
             "commit": HEAD_SHA,
-            "target": "windows-x64",
+            "target": "x86_64-pc-windows-msvc",
             "binary": {"path": "build/windows-x64/webp-convert.exe",
                        "sha256": ORIGINAL_SHA, "size_bytes": len(ORIGINAL)},
         }

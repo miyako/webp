@@ -41,7 +41,7 @@ from common import (PipelineError, check_universal_macho, load_lock, no_symlinks
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST_SCHEMA = "webp-convert-release-manifest/1"
-TARGETS = {"macos": "universal2-apple-darwin", "windows": "windows-x64"}
+TARGETS = {"macos": "universal2-apple-darwin", "windows": "x86_64-pc-windows-msvc"}
 
 
 def _is_pe(data):

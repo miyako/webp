@@ -26,7 +26,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}-${{ inputs.source_sha || github.sha }}
+  # A release call gets its own group: when the release commit is a no-op
+  # the publish workflow builds the same SHA a push run is already
+  # building, and sharing the group parked the release behind the push
+  # run's macOS acceptance job (publish run 49420168655).
+  group: ci-${{ github.ref }}-${{ inputs.source_sha || github.sha }}${{ inputs.release_call == true && '-release' || '' }}
   cancel-in-progress: ${{ inputs.release_call != true }}
 
 env:

@@ -212,7 +212,8 @@ def _load_build_manifest(root):
     binary = manifest.get("binary")
     if not isinstance(binary, dict) or not isinstance(binary.get("sha256"), str):
         _fail("the Windows CLI build manifest does not record a binary digest")
-    if manifest.get("commit") != os.environ.get("GITHUB_SHA"):
+    expected_commit = os.environ.get("RELEASE_SHA") or os.environ.get("GITHUB_SHA")
+    if manifest.get("commit") != expected_commit:
         _fail("the Windows CLI build manifest does not record this run's commit")
     return path, manifest
 

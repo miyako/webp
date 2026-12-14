@@ -422,6 +422,20 @@ class RebindSignedExecutable(unittest.TestCase):
             self.run_rebind(download)
         self.assertEqual(executable.read_bytes(), ORIGINAL)
 
+    def test_prefers_release_sha_over_github_sha(self):
+        # A release run dispatches on main before the version job commits;
+        # the manifest records the release commit, not the dispatch head.
+        executable, download = self.prepare()
+        manifest = self.run_rebind(download, env_overrides={
+            "RELEASE_SHA": HEAD_SHA, "GITHUB_SHA": "d" * 40})
+        self.assertEqual(manifest["binary"]["sha256"], SIGNED_SHA)
+
+    def test_rejects_manifest_from_another_release_sha(self):
+        executable, download = self.prepare()
+        with self.assertRaises(ValueError):
+            self.run_rebind(download, env_overrides={"RELEASE_SHA": "d" * 40})
+        self.assertEqual(executable.read_bytes(), ORIGINAL)
+
     def test_rejects_manifest_from_another_target(self):
         executable, download = self.prepare({"target": "macos-universal"})
         with self.assertRaises(ValueError):

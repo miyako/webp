@@ -137,10 +137,11 @@ jobs:
           executables = []
           with zipfile.ZipFile(io.BytesIO(payload)) as archive:
               for name in archive.namelist():
-                  if name.endswith(".exe"):
+                  # The signer's output artifact carries output/original/<file>
+                  # (preserved unsigned input) and output/signed/<file>; only
+                  # the signed copy is releasable.
+                  if name.startswith("output/signed/") and name.endswith(".exe"):
                       executables.append(name)
-                      (out / pathlib.PurePosixPath(name).name).write_bytes(archive.read(name))
-                  elif name.endswith("signing.json"):
                       (out / pathlib.PurePosixPath(name).name).write_bytes(archive.read(name))
           if len(executables) != 1:
               raise SystemExit("expected exactly one .exe in the signed artifact, got %d" % len(executables))

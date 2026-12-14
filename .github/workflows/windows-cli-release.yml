@@ -137,10 +137,11 @@ jobs:
           executables = []
           with zipfile.ZipFile(io.BytesIO(payload)) as archive:
               for name in archive.namelist():
-                  # The signer's output artifact carries output/original/<file>
-                  # (preserved unsigned input) and output/signed/<file>; only
-                  # the signed copy is releasable.
-                  if name.startswith("output/signed/") and name.endswith(".exe"):
+                  # upload-artifact zips the output dir relative to its
+                  # root, so members are original/<file> (preserved unsigned
+                  # input) and signed/<file>; only the signed copy is
+                  # releasable.
+                  if not name.startswith("original/") and name.endswith(".exe"):
                       executables.append(name)
                       (out / pathlib.PurePosixPath(name).name).write_bytes(archive.read(name))
           if len(executables) != 1:

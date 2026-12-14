@@ -10,6 +10,11 @@ mod io;
 mod registry;
 
 fn main() {
+    // Windows C runtime defaults stdin/stdout/stderr to text mode; flip to
+    // binary before any I/O so image bytes survive (ADR-005, plan §6.3).
+    // No-op on Unix.
+    io::set_binary_mode();
+
     // Wildcard expansion is not performed on unix; on Windows the shell
     // usually covers it. Parse errors exit inside parse_or_exit.
     let argv: Vec<String> = std::env::args().collect();

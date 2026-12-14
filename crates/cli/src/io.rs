@@ -1,10 +1,37 @@
 //! Input/output resolution, output safety (plan §6.6), and stream plumbing.
+//!
+//! On Windows the C runtime defaults stdin/stdout/stderr to text mode, which
+//! translates `\n` → `\r\n` and would silently corrupt binary image data
+//! flowing through stdin/stdout (ADR-005, master plan §6.3). We flip all
+//! three to binary mode once at startup; the calls are no-ops on Unix.
 
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use webp_convert_core::error::{Result, WcError};
+
+/// Switch stdin/stdout/stderr to binary mode on Windows.
+///
+/// Called once from `main` before any I/O. On Unix this compiles to nothing.
+#[cfg(windows)]
+pub fn set_binary_mode() {
+    use std::os::raw::c_int;
+    extern "C" {
+        fn _setmode(fd: c_int, mode: c_int) -> c_int;
+    }
+    // _O_BINARY = 0x8000 on MSVC
+    const O_BINARY: c_int = 0x8000;
+    unsafe {
+        // 0 = stdin, 1 = stdout, 2 = stderr
+        _setmode(0, O_BINARY);
+        _setmode(1, O_BINARY);
+        _setmode(2, O_BINARY);
+    }
+}
+
+#[cfg(not(windows))]
+pub fn set_binary_mode() {}
 
 /// Binary input source: an owned byte buffer plus a displayable origin.
 pub struct Input {
@@ -112,6 +139,10 @@ pub fn ensure_writable(target: &Path, overwrite: bool, input_path: Option<&Path>
 
 /// Atomic write: encode to a uniquely named temporary file in the target's
 /// directory, then rename over the destination. Temp file removed on error.
+///
+/// On Unix, `rename(2)` atomically replaces an existing destination. On
+/// Windows, `std::fs::rename` fails if the target exists; we use
+/// `ReplaceFileW` to achieve the same atomic semantics.
 pub fn write_output_file(target: &Path, bytes: &[u8]) -> Result<()> {
     let dir = target.parent().unwrap_or_else(|| Path::new("."));
     let name = target
@@ -131,10 +162,71 @@ pub fn write_output_file(target: &Path, bytes: &[u8]) -> Result<()> {
         let _ = fs::remove_file(&tmp);
         return Err(e);
     }
-    fs::rename(&tmp, target).map_err(|e| {
+    atomic_rename(&tmp, target).map_err(|e| {
         let _ = fs::remove_file(&tmp);
         WcError::Output(format!("atomic rename failed: {e}"))
     })
+}
+
+/// Atomically rename `src` to `dst`, replacing `dst` if it exists.
+///
+/// On Unix, `std::fs::rename` is already atomic and replaces silently.
+/// On Windows, `std::fs::rename` fails if `dst` exists; we fall back to
+/// `MoveFileExW` with `MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH`,
+/// which is the Win32 equivalent of atomic replace.
+fn atomic_rename(src: &Path, dst: &Path) -> std::io::Result<()> {
+    match fs::rename(src, dst) {
+        Ok(()) => Ok(()),
+        #[cfg(windows)]
+        Err(e) if e.raw_os_error() == Some(183) /* ERROR_ALREADY_EXISTS */ => {
+            windows_replace_file(src, dst)
+        }
+        #[cfg(windows)]
+        Err(e) if e.raw_os_error() == Some(80) /* ERROR_FILE_EXISTS */ => {
+            windows_replace_file(src, dst)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(windows)]
+fn windows_replace_file(src: &Path, dst: &Path) -> std::io::Result<()> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::raw::c_int;
+
+    extern "system" {
+        fn MoveFileExW(
+            lp_existing_file_name: *const u16,
+            lp_new_file_name: *const u16,
+            dw_flags: u32,
+        ) -> c_int;
+    }
+
+    const MOVEFILE_REPLACE_EXISTING: u32 = 0x01;
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x08;
+
+    let src_w: Vec<u16> = OsStr::new(src)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let dst_w: Vec<u16> = OsStr::new(dst)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    let ok = unsafe {
+        MoveFileExW(
+            src_w.as_ptr(),
+            dst_w.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if ok == 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
 }
 
 pub fn write_stdout(bytes: &[u8]) -> Result<()> {

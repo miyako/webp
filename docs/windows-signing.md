@@ -89,7 +89,7 @@ correct publisher). The release flow now reuses it:
    central workflow, and `windows-signed` re-downloads the result and
    gates on `4d/scripts/sign_windows.py` — `verify` checks layout,
    provenance and the Authenticode binding, `stage` rebinds
-   `build/windows-x64/webp-convert.exe.manifest.json` to the signed bytes
+   `build/windows-x64/webp-convert.manifest.json` to the signed bytes
    (recording the original digest and evidence hash in a
    `windows_signing` block) before hosted acceptance and publication see
    the bytes.

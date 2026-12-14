@@ -389,7 +389,7 @@ class RebindSignedExecutable(unittest.TestCase):
                        "sha256": ORIGINAL_SHA, "size_bytes": len(ORIGINAL)},
         }
         manifest.update(manifest_overrides or {})
-        (build / "webp-convert.exe.manifest.json").write_text(
+        (build / "webp-convert.manifest.json").write_text(
             json.dumps(manifest), encoding="utf-8")
         download = self.root / "download"
         write_artifact(download, ORIGINAL, SIGNED,

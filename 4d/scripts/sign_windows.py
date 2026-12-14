@@ -200,7 +200,7 @@ def _verify_artifact_files(root, expected):
 
 def _load_build_manifest(root):
     """The native build manifest emitted beside the unsigned Windows CLI."""
-    path = root / "build" / WINDOWS_PLATFORM_DIR / "webp-convert.exe.manifest.json"
+    path = root / "build" / WINDOWS_PLATFORM_DIR / "webp-convert.manifest.json"
     if path.is_symlink() or not path.is_file():
         _fail("the Windows CLI build manifest is missing: " + str(path))
     manifest = json.loads(path.read_text(encoding="utf-8"))

@@ -315,7 +315,7 @@
     step (2026-12-20, DateTime parity): `verify` re-downloads the signed
     artifact and checks layout, provenance evidence and Authenticode
     binding; `stage` additionally rebinds
-    `build/windows-x64/webp-convert.exe.manifest.json` to the signed bytes
+    `build/windows-x64/webp-convert.manifest.json` to the signed bytes
     (original digest recorded in a `windows_signing` block, evidence
     archived as `webp-convert.exe.signing-evidence.json`) so hosted
     acceptance sees exactly the bytes that ship. It accepts either caller

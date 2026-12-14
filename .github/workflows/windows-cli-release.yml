@@ -117,14 +117,16 @@ jobs:
           import urllib.request
           import zipfile
 
+          import subprocess
+
           def fetch(artifact_id):
-              request = urllib.request.Request(
-                  "https://api.github.com/repos/" + os.environ["GITHUB_REPOSITORY"]
-                  + "/actions/artifacts/" + artifact_id + "/zip",
-                  headers={"Authorization": "Bearer " + os.environ["GH_TOKEN"]})
-              with urllib.request.build_opener(
-                      urllib.request.HTTPRedirectHandler()).open(request, timeout=180) as response:
-                  return response.read()
+              # curl, not urllib: urllib forwards the Authorization header to
+              # the artifact blob redirect, which Azure rejects with 401.
+              return subprocess.run(
+                  ["curl", "-sSLf", "-H", "Authorization: Bearer " + os.environ["GH_TOKEN"],
+                   "https://api.github.com/repos/" + os.environ["GITHUB_REPOSITORY"]
+                   + "/actions/artifacts/" + artifact_id + "/zip"],
+                  check=True, capture_output=True, timeout=180).stdout
 
           payload = fetch(os.environ["SIGNED_ARTIFACT_ID"])
           digest = hashlib.sha256(payload).hexdigest()
@@ -142,13 +144,11 @@ jobs:
                       (out / pathlib.PurePosixPath(name).name).write_bytes(archive.read(name))
           if len(executables) != 1:
               raise SystemExit("expected exactly one .exe in the signed artifact, got %d" % len(executables))
-          manifest_request = urllib.request.Request(
-              "https://api.github.com/repos/" + os.environ["GITHUB_REPOSITORY"]
-              + "/actions/runs/" + os.environ["GITHUB_RUN_ID"] + "/artifacts",
-              headers={"Authorization": "Bearer " + os.environ["GH_TOKEN"]})
-          with urllib.request.build_opener(
-                  urllib.request.HTTPRedirectHandler()).open(manifest_request, timeout=60) as response:
-              run_artifacts = json.load(response)
+          run_artifacts = json.loads(subprocess.run(
+              ["curl", "-sSLf", "-H", "Authorization: Bearer " + os.environ["GH_TOKEN"],
+               "https://api.github.com/repos/" + os.environ["GITHUB_REPOSITORY"]
+               + "/actions/runs/" + os.environ["GITHUB_RUN_ID"] + "/artifacts"],
+              check=True, capture_output=True, timeout=60).stdout)
           manifest_id = next((a["id"] for a in run_artifacts.get("artifacts", [])
                               if a["name"].startswith("cli-manifest-")), None)
           if manifest_id is None:

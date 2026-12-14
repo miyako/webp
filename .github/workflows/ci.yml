@@ -172,9 +172,14 @@ jobs:
       - name: Assemble the universal macOS CLI (ADR-015)
         shell: bash
         run: |
+          # upload-artifact v4 does not preserve the executable bit; the
+          # downloaded single-arch binaries must run (release manifest and
+          # acceptance both execute them).
+          chmod +x build/macos-arm64/webp-convert build/macos-x64/webp-convert
           mkdir -p target/universal
           lipo -create -output target/universal/webp-convert \
             build/macos-arm64/webp-convert build/macos-x64/webp-convert
+          chmod +x target/universal/webp-convert
           lipo -info target/universal/webp-convert
           otool -L target/universal/webp-convert
       - name: Universal release manifest

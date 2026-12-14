@@ -140,7 +140,15 @@ def verify(root):
                                         + lock["source_revision"] + ": " + str(recorded))
             if hashes.get("binary") != entry["binary_sha256"]:
                 raise PipelineError("pinned binary digest mismatch: " + str(archive))
-            subprocess.run([str(binary), "--version"], check=True, capture_output=True, timeout=60)
+            # Smoke-test only binaries that can execute on this host: the
+            # macOS runner cannot exec a PE, so the windows entry is
+            # digest-verified here and smoke-tested on Windows installs
+            # (the component's runtime asset verification covers it).
+            host_can_run = (platform == "macos") == (sys.platform == "darwin")
+            if host_can_run:
+                subprocess.run([str(binary), "--version"], check=True, capture_output=True, timeout=60)
+            else:
+                print("skip host smoke test for " + platform + " asset (cannot exec on this host)")
     return lock
 
 

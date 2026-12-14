@@ -4,9 +4,11 @@
 Commands (both print JSON and append key=value lines to GITHUB_OUTPUT):
 
   next    --mode patch|minor|major
-      Fail-closed planning: the configured component version must already
-      exist as a prefix-free release tag (fetch tags first), and the computed
-      next version must not. Never mutates anything.
+      Computes the next stable version from the highest release tag
+      (DateTime-style retry semantics: an already-committed but unreleased
+      version recomputes to itself on a re-dispatch) and refuses an
+      existing tag or a downgrade below the configured version.
+      Never mutates anything.
 
   apply   --version X.Y.Z  [--stage]
       Rewrites the version in 4d/package.json and 4d/template.json (targeted
@@ -57,13 +59,24 @@ def tag_exists(root, version):
 
 
 def current_version(root):
-    """The configured component version; it must already be a release tag."""
+    """The configured component version (released or pending a retry)."""
     template = read_json_file(Path(root) / "template.json")
     version = template.get("version")
-    if not tag_exists(root, version):
-        raise PipelineError("configured version " + str(version) + " has no release tag; "
-                            "reconcile the repository state before bumping")
+    if not isinstance(version, str):
+        raise PipelineError("template.json must carry a version string")
     return version
+
+
+def release_tags(root):
+    """All stable release tags (component prefix-free or legacy v-prefixed)."""
+    result = subprocess.run(["git", "tag", "--list"], cwd=root, check=True,
+                            capture_output=True, text=True, encoding="utf-8")
+    found = []
+    for tag in result.stdout.splitlines():
+        candidate = tag[1:] if tag.startswith("v") else tag
+        if re.fullmatch(STABLE, candidate, re.ASCII):
+            found.append(candidate)
+    return found
 
 
 def bump(version, mode):
@@ -76,11 +89,26 @@ def bump(version, mode):
 
 
 def next_version(root, mode):
+    """The next stable version from the release ladder (retry-friendly).
+
+    The base is the highest release tag strictly below the configured
+    version, so a configured-but-unreleased version (left behind by a
+    failed release run) recomputes to itself on a re-dispatch, a stray
+    higher tag cannot silently skip a version, and the computed target
+    must not collide with an existing tag.
+    """
     if mode not in MODES:
         raise PipelineError("mode must be one of: " + ", ".join(MODES))
     root = Path(root).resolve()
     previous = current_version(root)
-    version = bump(previous, mode)
+    configured = stable(previous)
+    releases = [stable(tag) for tag in release_tags(root) if stable(tag) < configured]
+    base = max(releases) if releases else configured
+    version = bump(".".join(map(str, base)), mode)
+    if configured > stable(version):
+        raise PipelineError("configured version " + previous
+                            + " is ahead of the next stable release " + version
+                            + "; refusing a downgrade")
     if tag_exists(root, version):
         raise PipelineError("release tag already exists: " + version)
     return {"previous": previous, "version": version, "mode": mode}
@@ -126,19 +154,19 @@ def replace_version(root, relative, old, new):
 
 
 def apply_version(root, version, stage=False):
+    """Apply the version bump; idempotent for a retry of the same version."""
     root = Path(root).resolve()
     stable(version)
     old = current_version(root)
-    if version == old:
-        raise PipelineError("version " + version + " is already the configured version")
     if tag_exists(root, version):
         raise PipelineError("release tag already exists: " + version)
     policy_path, policy = read_policy(root)
     changed = []
-    for relative in SURFACES:
-        path, updated = replace_version(root, relative, old, version)
-        path.write_text(updated, encoding="utf-8")
-        changed.append(path)
+    if version != old:
+        for relative in SURFACES:
+            path, updated = replace_version(root, relative, old, version)
+            path.write_text(updated, encoding="utf-8")
+            changed.append(path)
     versions = sorted({*policy["apple_notarized_versions"], version},
                       key=lambda item: stable(item))
     listing = json.dumps({"schema": 1, "apple_notarized_versions": versions}, indent=2) + "\n"

@@ -79,10 +79,26 @@ class BumpTests(unittest.TestCase):
                 self.assertEqual(result["version"], expected)
                 self.assertEqual(result["previous"], CURRENT)
 
-    def test_next_rejects_an_unreleased_configured_version(self):
+    def test_next_recomputes_the_pending_version_on_retry(self):
+        # A failed release run leaves the version bumped but unreleased;
+        # a re-dispatch must recompute the same target (DateTime parity).
+        self.repo.git("tag", "20.0.2")
         self.repo.git("tag", "-d", CURRENT)
+        result = bump_release.next_version(self.repo.four_d, "patch")
+        self.assertEqual(result["version"], CURRENT)
+
+    def test_next_refuses_a_downgrade_of_a_pending_version(self):
+        self.repo.write("template.json", {
+            "schema": 1, "initialized": True, "repository": "webp",
+            "namespace": "WebP", "cli": "webp-convert", "version": "20.1.0",
+            "feature_class": "Converter"})
         with self.assertRaises(Exception):
             bump_release.next_version(self.repo.four_d, "patch")
+
+    def test_next_ignores_a_stray_higher_tag_instead_of_skipping(self):
+        self.repo.git("tag", "v20.0.9")
+        result = bump_release.next_version(self.repo.four_d, "patch")
+        self.assertEqual(result["version"], "20.0.4")
 
     def test_next_rejects_an_existing_tag(self):
         self.repo.git("tag", "20.0.4")
@@ -106,12 +122,17 @@ class BumpTests(unittest.TestCase):
         self.assertEqual(self.repo.read("release-policy.json")["apple_notarized_versions"],
                          ["20.0.4", "20.0.5", "20.1.0"])
 
-    def test_apply_rejects_existing_tags_and_repeat_versions(self):
+    def test_apply_rejects_an_existing_tag(self):
         self.repo.git("tag", "20.0.4")
         with self.assertRaises(Exception):
             bump_release.apply_version(self.repo.four_d, "20.0.4")
-        with self.assertRaises(Exception):
-            bump_release.apply_version(self.repo.four_d, CURRENT)
+
+    def test_apply_is_idempotent_for_a_retry(self):
+        first = bump_release.apply_version(self.repo.four_d, "20.0.4", stage=False)
+        again = bump_release.apply_version(self.repo.four_d, "20.0.4", stage=False)
+        self.assertEqual(again["changed_paths"], [])
+        self.assertEqual(self.repo.read("package.json")["version"], "20.0.4")
+        self.assertEqual(len(first["changed_paths"]), 3)
 
     def test_apply_rejects_inconsistent_surfaces(self):
         (self.repo.four_d / "package.json").write_text(

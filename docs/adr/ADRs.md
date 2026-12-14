@@ -268,3 +268,47 @@
   hosted evidence possible from this machine); per-run ad-hoc scripts
   (rejected: quickdraw's audited, fail-closed scripts are the reviewed
   precedent).
+
+# ADR-017 — Windows Authenticode signing via the shared 4D signing service
+
+- **Status:** Accepted for the nonpublishing canary (2026-12-14); release
+  integration is a follow-up gated on a successful canary. Windows x64
+  execution itself remains unverified on this machine (ADR-015) — signing
+  does not change that.
+- **Context:** The master plan (§14) lists Windows signing as a release
+  enhancement to evaluate. `miyako/shadow` already signs `shadow-cli.exe`
+  through the central `miyako/4d-windows-signing` repository: a reusable
+  workflow (pinned by full commit SHA) that checks a central, branch-
+  protected policy, signs approved PE files with Azure Artifact Signing
+  (Trusted Signing) under the fixed `fourD-japan/fourD-public` publisher
+  profile via OIDC — no per-repo secrets, no long-lived certificates — and
+  returns `original/`, `signed/` and `evidence.json` binding run, artifact
+  digest and signature details.
+- **Decision:** Adopt the same service for `webp-convert.exe`, mirroring
+  shadow's caller structure:
+  - `.github/workflows/windows-signing.yml` — manual `workflow_dispatch`
+    on `main` only, nonpublishing canary: build (no `id-token`) → upload
+    the unsigned executable → delegate to the pinned central workflow →
+    verify artifact layout, evidence provenance and Authenticode binding
+    inline (no repository code executes in the verify job). Publishes
+    nothing.
+  - `scripts/verify_signed_windows_artifact.py` — the release-time,
+    fail-closed verifier (exact publisher subject, profile EKU, pinned
+    signer/timestamp roots) for a future enrolled release workflow;
+    exercised offline by `4d/tests/test_windows_signing.py`, which also
+    pins the identity constants against the canary workflow.
+  - Enrollment: the central policy must explicitly allowlist
+    `miyako/webp` (exact caller workflow ref, `workflow_dispatch`, `main`,
+    file `webp-convert.exe`) before any dispatch succeeds; the runbook is
+    `docs/windows-signing.md`.
+- **Alternatives:** Self-managed code-signing certificate in repo secrets
+  (rejected: long-lived key handling, no timestamp-root pinning story,
+  agents must never touch secrets); calling Azure Artifact Signing
+  directly from this repository (rejected: duplicates the audited central
+  policy/OIDC/verification layer that shadow already proves).
+- **Consequences:** Signature availability depends on the central service
+  (policy revocation applies to subsequent runs); signed bytes still say
+  nothing about build provenance beyond what the evidence binds. The
+  signed executable may only be shipped once a release workflow is itself
+  allowlisted and gates publication on
+  `scripts/verify_signed_windows_artifact.py`.

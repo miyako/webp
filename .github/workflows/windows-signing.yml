@@ -1,0 +1,251 @@
+# Windows signing canary — nonpublishing Authenticode signature for
+# webp-convert.exe through the central signing service
+# (miyako/4d-windows-signing, reusable workflow pinned by commit SHA).
+#
+# Modeled on miyako/shadow/.github/workflows/windows-signing.yml. Manual
+# dispatch on main only; publishes nothing. The central service allowlists
+# this repository, this exact caller workflow ref, the manual-dispatch
+# event and the exact PE basename `webp-convert.exe`; the run fails closed
+# until the webp entry is merged into the central policy
+# (docs/windows-signing.md records the enrollment runbook).
+#
+# Jobs: build (Windows, no id-token) uploads the unsigned executable and
+# forwards upload-artifact's ID + SHA-256 digest; sign delegates to the
+# central reusable workflow; verify re-downloads the signed artifact and
+# checks its layout, provenance evidence and Authenticode binding without
+# executing any binary.
+name: Windows signing canary
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: webp-windows-signing-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build unsigned Windows CLI
+    if: >-
+      github.repository == 'miyako/webp' &&
+      github.repository_id == '1466013670' &&
+      github.repository_owner_id == '1725068' &&
+      github.ref == 'refs/heads/main'
+    runs-on: windows-2022
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+      artifact-digest: ${{ steps.unsigned.outputs.artifact-digest }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      # Same pinned toolchain as ci.yml (rust-toolchain.toml).
+      - name: Install pinned toolchain
+        shell: bash
+        run: rustup toolchain install 1.100.0
+
+      # Same triple and path as the ci.yml Windows job.
+      - name: Build unsigned Windows CLI
+        shell: bash
+        run: cargo +1.100.0 build --release --target x86_64-pc-windows-msvc
+
+      - name: Upload the raw unsigned executable
+        id: unsigned
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-unsigned-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/x86_64-pc-windows-msvc/release/webp-convert.exe
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  sign:
+    name: Sign through the central service
+    needs: build
+    if: >-
+      github.repository == 'miyako/webp' &&
+      github.repository_id == '1466013670' &&
+      github.repository_owner_id == '1725068' &&
+      github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    uses: miyako/4d-windows-signing/.github/workflows/sign-windows.yml@64b109de5473650452815bffe045dc2006abfaf4
+    with:
+      unsigned-artifact-id: ${{ needs.build.outputs.artifact-id }}
+      unsigned-artifact-digest: ${{ needs.build.outputs.artifact-digest }}
+
+  verify:
+    name: Verify signed artifact and evidence
+    needs: [build, sign]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    env:
+      SIGNED_ARTIFACT_ID: ${{ needs.sign.outputs.signed-artifact-id }}
+      SIGNED_ARTIFACT_DIGEST: ${{ needs.sign.outputs.signed-artifact-digest }}
+      UNSIGNED_ARTIFACT_ID: ${{ needs.build.outputs.artifact-id }}
+      UNSIGNED_ARTIFACT_DIGEST: ${{ needs.build.outputs.artifact-digest }}
+    steps:
+      - name: Check signed artifact metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import urllib.request
+
+          def digest(value):
+              match = re.fullmatch(r"(?:sha256:)?([0-9a-fA-F]{64})", value or "")
+              if match is None:
+                  raise SystemExit("Artifact digest is missing or invalid")
+              return match.group(1).lower()
+
+          artifact_id = os.environ["SIGNED_ARTIFACT_ID"]
+          if not re.fullmatch(r"[1-9][0-9]*", artifact_id):
+              raise SystemExit("Signed artifact ID is missing or invalid")
+
+          url = (
+              f'{os.environ["GITHUB_API_URL"]}/repos/'
+              f'{os.environ["GITHUB_REPOSITORY"]}/actions/artifacts/{artifact_id}'
+          )
+          request = urllib.request.Request(
+              url,
+              headers={
+                  "Accept": "application/vnd.github+json",
+                  "Authorization": f'Bearer {os.environ["GH_TOKEN"]}',
+              },
+          )
+          with urllib.request.urlopen(request, timeout=30) as response:
+              artifact = json.load(response)
+
+          expected_name = (
+              f'windows-signed-{os.environ["GITHUB_RUN_ID"]}-'
+              f'{os.environ["GITHUB_RUN_ATTEMPT"]}'
+          )
+          workflow_run = artifact.get("workflow_run") or {}
+          if (
+              str(artifact.get("id")) != artifact_id
+              or artifact.get("expired")
+              or artifact.get("name") != expected_name
+              or digest(artifact.get("digest")) != digest(os.environ["SIGNED_ARTIFACT_DIGEST"])
+              or str(workflow_run.get("id")) != os.environ["GITHUB_RUN_ID"]
+              or workflow_run.get("head_sha") != os.environ["GITHUB_SHA"]
+          ):
+              raise SystemExit("Signed artifact metadata does not match this workflow run/output")
+          PY
+
+      - name: Download the exact signed artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          artifact-ids: ${{ needs.sign.outputs.signed-artifact-id }}
+          path: signed-artifact
+          merge-multiple: true
+
+      # Deliberately inline (no repository code executes in the verify job)
+      # and kept in step with scripts/verify_signed_windows_artifact.py,
+      # which pins the same identity and adds the exact publisher checks
+      # used before any release integration. 4d/tests/test_windows_signing.py
+      # keeps the two identity sets from drifting apart.
+      - name: Verify artifact layout, evidence, and file hashes
+        env:
+          CALLER_WORKFLOW_REF: ${{ github.workflow_ref }}
+          CENTRAL_WORKFLOW_REF: miyako/4d-windows-signing/.github/workflows/sign-windows.yml@64b109de5473650452815bffe045dc2006abfaf4
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          root = Path("signed-artifact")
+          expected_paths = {
+              "evidence.json",
+              "original/webp-convert.exe",
+              "signed/webp-convert.exe",
+          }
+          actual_paths = {
+              path.relative_to(root).as_posix()
+              for path in root.rglob("*")
+              if path.is_file()
+          }
+          if actual_paths != expected_paths:
+              raise SystemExit(f"Unexpected signed artifact layout: {sorted(actual_paths)}")
+
+          evidence = json.loads((root / "evidence.json").read_text(encoding="utf-8"))
+          source = evidence.get("source") or {}
+          if (
+              evidence.get("schema_version") != 1
+              or source.get("repository") != "miyako/webp"
+              or str(source.get("repository_id")) != "1466013670"
+              or str(source.get("owner_id")) != "1725068"
+              or source.get("workflow_ref") != os.environ["CALLER_WORKFLOW_REF"]
+              or source.get("service_workflow_ref") != os.environ["CENTRAL_WORKFLOW_REF"]
+              or source.get("ref") != "refs/heads/main"
+              or source.get("event") != "workflow_dispatch"
+              or source.get("commit") != os.environ["GITHUB_SHA"]
+              or str(source.get("run_id")) != os.environ["GITHUB_RUN_ID"]
+              or str(source.get("run_attempt")) != os.environ["GITHUB_RUN_ATTEMPT"]
+              or str(source.get("artifact_id")) != os.environ["UNSIGNED_ARTIFACT_ID"]
+              or source.get("policy_ref") != "miyako/4d-windows-signing@refs/heads/main"
+              or not re.fullmatch(r"[0-9a-f]{40}", source.get("policy_sha", ""))
+          ):
+              raise SystemExit("Evidence does not identify the approved caller/run/artifact")
+
+          def digest(value):
+              match = re.fullmatch(r"(?:sha256:)?([0-9a-fA-F]{64})", value or "")
+              if match is None:
+                  raise SystemExit("Evidence contains a missing or invalid SHA-256")
+              return match.group(1).lower()
+
+          if digest(source.get("artifact_sha256")) != digest(
+              os.environ["UNSIGNED_ARTIFACT_DIGEST"]
+          ):
+              raise SystemExit("Evidence does not bind the unsigned upload-artifact digest")
+
+          files = evidence.get("files")
+          if not isinstance(files, list) or len(files) != 1:
+              raise SystemExit("Evidence does not contain exactly the approved PE file")
+          item = files[0]
+          if item.get("path") != "webp-convert.exe":
+              raise SystemExit("Evidence names an unexpected executable")
+
+          original = (root / "original/webp-convert.exe").read_bytes()
+          signed = (root / "signed/webp-convert.exe").read_bytes()
+          original_hash = hashlib.sha256(original).hexdigest()
+          signed_hash = hashlib.sha256(signed).hexdigest()
+          signature = item.get("signature") or {}
+          if (
+              digest(item.get("original_sha256")) != original_hash
+              or digest(item.get("signed_sha256")) != signed_hash
+              or original_hash == signed_hash
+              or signature.get("valid") is not True
+              or signature.get("timestamped") is not True
+              or not signature.get("subject")
+              or not signature.get("profile_eku")
+              or not re.fullmatch(r"[0-9a-fA-F]{64}", signature.get("signer_root_sha256", ""))
+              or not re.fullmatch(
+                  r"[0-9a-fA-F]{64}", signature.get("timestamp_root_sha256", "")
+              )
+          ):
+              raise SystemExit("Signed bytes or central signature/timestamp evidence failed verification")
+
+          print(
+              "Verified central signing artifact:",
+              f"original_sha256={original_hash}",
+              f"signed_sha256={signed_hash}",
+              f"signer={signature['subject']}",
+          )
+          PY

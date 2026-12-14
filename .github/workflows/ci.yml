@@ -122,6 +122,7 @@ jobs:
           scripts/release-manifest.sh "$BIN" "build/$CLI_TARGET" "$CLI_TRIPLE"
           mv "build/$CLI_TARGET"/webp-convert-*.manifest.json "build/$CLI_TARGET/webp-convert.manifest.json"
           rm -f "build/$CLI_TARGET"/webp-convert-*.manifest.json.sha256
+          cp "$BIN" "build/$CLI_TARGET/webp-convert$([[ "$RUNNER_OS" = "Windows" ]] && echo .exe)"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: cli-${{ matrix.target }}

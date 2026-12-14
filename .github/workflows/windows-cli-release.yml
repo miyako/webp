@@ -243,11 +243,12 @@ jobs:
         run: |
           version=$(python3 -c 'import json;print(json.load(open("publish-work/manifest.json"))["cli_version"])')
           target=$(python3 -c 'import json;print(json.load(open("publish-work/manifest.json"))["target"])')
-          mkdir -p manifests cli/assets
-          cp publish-work/manifest.json "manifests/$(python3 -c 'import json;print(json.load(open("publish-work/manifest.json"))["cli_version"])')-$target-$(date -u +%Y%m%d).manifest.json"
-          cp "publish-work/webp-convert-$version-$target.zip" "cli/assets/"
+          # manifests/ is deliberately gitignored (per-release generated
+          # artifacts): like the macos entry, the windows local_manifest and
+          # local asset stay release artifacts, not tracked files. Only the
+          # extended lock is committed.
           git config user.name "windows-cli-release bot"
           git config user.email "actions@github.com"
-          git add 4d/cli/asset-lock.json manifests cli/assets
+          git add 4d/cli/asset-lock.json
           git commit -m "cli: add signed windows asset for webp-convert $version"
           git push origin HEAD:main

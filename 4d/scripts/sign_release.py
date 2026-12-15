@@ -351,6 +351,11 @@ def prepare_payload(root, scratch, cfg, unsigned):
     for name in ("template.json", "package.json"):
         shutil.copy2(root / name, mirror / name)
     shutil.copy2(root.parent / "LICENSE", mirror.parent / "LICENSE")
+    # validate_resources checks the staged SVG against the repository-root
+    # icon (icon.icon_source: <root>/../assets/logo.png), so the mirror needs
+    # it beside LICENSE (publish run 49462617128).
+    (mirror.parent / "assets").mkdir()
+    shutil.copy2(root.parent / "assets" / "logo.png", mirror.parent / "assets" / "logo.png")
     (mirror / "cli").mkdir()
     shutil.copy2(root / "cli" / "asset-lock.json", mirror / "cli" / "asset-lock.json")
     component = root / "component" / cfg["repository"]

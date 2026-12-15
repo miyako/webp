@@ -203,7 +203,7 @@ jobs:
   compile:
     name: Assemble, Apple-sign and accept the component
     needs: [version, native, windows-signed]
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 60
     env:
       FOURD_ENABLED: ${{ vars.FOURD_ENABLED }}

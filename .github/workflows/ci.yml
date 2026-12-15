@@ -76,11 +76,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15
+          - runner: macos-26
             target: macos-arm64
             triple: aarch64-apple-darwin
             tests: true
-          - runner: macos-15
+          - runner: macos-26
             target: macos-x64
             triple: x86_64-apple-darwin
             tests: false
@@ -147,7 +147,7 @@ jobs:
     name: 4d-acceptance
     needs: native
     if: vars.FOURD_ENABLED == 'true' && github.ref_type != 'tag' && !inputs.release_call
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 60
     env:
       FOURD_ENABLED: ${{ vars.FOURD_ENABLED }}

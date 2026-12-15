@@ -250,6 +250,20 @@ jobs:
           chmod +x target/universal/webp-convert
           lipo -info target/universal/webp-convert
           otool -L target/universal/webp-convert
+      - name: Developer ID sign the universal macOS CLI before adoption
+        # The component checks the CLI digest against Resources/webp-assets.json
+        # at runtime, so the macOS CLI is signed before the manifest and the
+        # asset lock record it (like the Windows CLI); the component signer
+        # then verifies it in place instead of re-signing it.
+        env:
+          APPLE_DEVELOPER_ID_CERTIFICATE: ${{ secrets.APPLE_DEVELOPER_ID_CERTIFICATE }}
+          APPLE_DEVELOPER_ID_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_CERTIFICATE_PASSWORD }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+          NOTARYTOOL_APPLE_ID: ${{ secrets.NOTARYTOOL_APPLE_ID }}
+          NOTARYTOOL_TEAM_ID: ${{ secrets.NOTARYTOOL_TEAM_ID }}
+          NOTARYTOOL_PASSWORD: ${{ secrets.NOTARYTOOL_PASSWORD }}
+          CODESIGN_APPLE_ID: ${{ secrets.CODESIGN_APPLE_ID }}
+        run: python 4d/scripts/sign_release.py sign-cli --binary target/universal/webp-convert
       - name: Universal release manifest
         run: |
           scripts/release-manifest.sh target/universal/webp-convert build/universal universal2-apple-darwin

@@ -557,7 +557,12 @@ def sign_release(root=ROOT, env=None, *, require_apple_signing=False):
             mac = staged / "Resources/bin/macOS" / cfg["cli"]
             libraries = [path for path in sorted((staged / "Libraries").rglob("*"))
                          if path.is_file()]
-            signed = [mac]
+            # The macOS CLI is Developer ID signed before adoption (sign-cli),
+            # so the asset lock and Resources/webp-assets.json pin the signed
+            # bytes the component checks at runtime (Converter._checkAsset).
+            # Verify it in place; re-signing would change its SHA-256.
+            presigned = [mac]
+            signed = []
             for path in libraries:
                 try:
                     macho_architectures(path)
@@ -566,6 +571,10 @@ def sign_release(root=ROOT, env=None, *, require_apple_signing=False):
                     if path.suffix in {".dylib", ".so"}:
                         raise
             relative_paths = [path.relative_to(staged).as_posix() for path in signed]
+            presigned_paths = [path.relative_to(staged).as_posix() for path in presigned]
+            for path in presigned:
+                signature(commands, path, secrets["NOTARYTOOL_TEAM_ID"],
+                          architectures=macho_architectures(path))
             keychain.prepare(data)
             identity = keychain.identity()
             for path, relative in zip(signed, relative_paths):
@@ -585,13 +594,15 @@ def sign_release(root=ROOT, env=None, *, require_apple_signing=False):
             signature(commands, dmg, secrets["NOTARYTOOL_TEAM_ID"], runtime=False)
             identifier = notarize(commands, dmg, secrets)
             signature(commands, dmg, secrets["NOTARYTOOL_TEAM_ID"], runtime=False)
-            final_zip = zip_from_mount(commands, dmg, scratch, staged, relative_paths,
-                                       secrets, cfg)
+            final_zip = zip_from_mount(commands, dmg, scratch, staged,
+                                       presigned_paths + relative_paths, secrets, cfg)
             proof = {
                 "schema": 1, "version": cfg["version"], "sourceSHA": source_sha.lower(),
                 "releaseTag": tag,
                 "unsignedCompileInputSHA256": digest, "unsignedZIPHashSHA256": unsigned_hash,
-                "signedFiles": [{"path": path, "verified": True} for path in relative_paths],
+                "signedFiles": [{"path": path, "verified": True, "preSigned": True}
+                                for path in presigned_paths]
+                               + [{"path": path, "verified": True} for path in relative_paths],
                 "notarization": {"status": "Accepted", "submissionUUID": identifier},
                 "dmg": {"stapled": True, "validated": True, "sha256": sha256(dmg)},
                 "zip": {"sha256": sha256(final_zip), "stapled": False,
@@ -631,9 +642,55 @@ def sign_release(root=ROOT, env=None, *, require_apple_signing=False):
     return proof
 
 
+def sign_cli(binary, root=ROOT, env=None):
+    """Developer ID sign the universal macOS CLI before it is adopted.
+
+    Signing here, ahead of the release manifest and stage_cli adopt, keeps
+    the lock, Resources/webp-assets.json and the shipped bytes identical.
+    Notarization covers it later through the component DMG.
+    """
+    root = Path(root).resolve()
+    env = os.environ if env is None else env
+    if platform.system() != "Darwin" or env.get("GITHUB_ACTIONS") != "true":
+        raise SigningError("sign-cli requires macOS GitHub Actions")
+    binary = Path(binary).resolve()
+    if binary.is_symlink() or not binary.is_file():
+        raise SigningError("sign-cli: the CLI binary must be a regular file")
+    architectures = macho_architectures(binary)
+    if sorted(architectures) != ["arm64", "x86_64"]:
+        raise SigningError("sign-cli: the macOS CLI must be universal (arm64 + x86_64)")
+    cfg = config(root)
+    secrets = credentials(env)
+    data = certificate_bytes(secrets)
+    commands = Commands(env, secrets)
+    build = root / "build"
+    build.mkdir(exist_ok=True)
+    if build.is_symlink():
+        raise SigningError("build must not be a symlink")
+    with private_workspace(build) as scratch:
+        keychain = Keychain(commands, scratch, secrets)
+        failure = None
+        cleanup = []
+        try:
+            keychain.prepare(data)
+            sign_file(commands, binary, keychain.identity(), keychain.path,
+                      "org.4d." + cfg["repository"] + "." + cfg["cli"])
+            signature(commands, binary, secrets["NOTARYTOOL_TEAM_ID"],
+                      architectures=architectures)
+        except (ValueError, OSError, TypeError, KeyError) as error:
+            failure = error
+        finally:
+            cleanup = keychain.cleanup()
+        if failure or cleanup:
+            raise SigningError(redact("; ".join(([str(failure)] if failure else []) + cleanup),
+                                      secrets))
+    print("Developer ID signed macOS CLI: sha256=" + sha256(binary))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("policy", "sign"))
+    parser.add_argument("command", choices=("policy", "sign", "sign-cli"))
+    parser.add_argument("--binary", type=Path, help="sign-cli: universal macOS CLI to sign")
     parser.add_argument("--root", type=Path, default=ROOT)
     parser.add_argument("--require-apple-signing", action="store_true",
                         help="require signing in addition to version policy; never permits a downgrade")
@@ -641,6 +698,10 @@ def main(argv=None):
     try:
         if args.command == "policy":
             policy_command(args.root, require_apple_signing=args.require_apple_signing)
+        elif args.command == "sign-cli":
+            if args.binary is None:
+                raise SigningError("sign-cli requires --binary")
+            sign_cli(args.binary, args.root)
         else:
             sign_release(args.root, require_apple_signing=args.require_apple_signing)
     except (ValueError, OSError, TypeError, KeyError, zipfile.BadZipFile) as error:

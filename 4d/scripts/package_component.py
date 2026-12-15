@@ -22,6 +22,7 @@ from pathlib import Path, PurePosixPath
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from stage_cli import public_lock
 from common import (PipelineError, check_universal_macho, config, load_lock,
                     no_symlinks, read_json_file, regular, sha256, write_zip)
 
@@ -49,13 +50,10 @@ def validate_resources(root, component, cli):
     elif windows_path.exists():
         raise PipelineError("lock has no windows asset but Resources/bin/Windows exists")
     staged = read_json_file(component / "Resources" / "webp-assets.json")
-    public = {key: lock[key] for key in ("schema", "repository", "version", "tag", "source_revision")}
-    public["assets"] = {
-        platform: {key: item[key] for key in
-                   ("url", "target", "sha256", "manifest_sha256", "binary_sha256")}
-        for platform, item in lock["assets"].items()
-    }
-    if staged != public:
+    # Same projection stage_cli writes (it carries the Windows "signed"
+    # flag); a hand-rolled copy here dropped it and failed every signed
+    # release (publish run 49455454158).
+    if staged != public_lock(lock):
         raise PipelineError("staged provenance (Resources/webp-assets.json) differs from the release lock")
     licenses = component / "Resources" / "licenses"
     if not licenses.is_dir() or not any(regular(p).stat().st_size for p in licenses.rglob("*")

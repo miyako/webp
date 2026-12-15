@@ -152,9 +152,12 @@ def signed_archive_paths(staged, cfg):
     return signed
 
 
-def accept(root, tool4d, *, repository=None, require_apple_signing=False):
+def accept(root, tool4d, *, repository=None, require_apple_signing=False, tag=None):
     root = Path(root).resolve()
     cfg = config(root)
+    if tag is not None and tag != cfg["version"]:
+        raise ValueError(f"release tag {tag!r} does not match the component version "
+                         f"{cfg['version']!r}; the release commit was not applied")
     commit = require_hosted_env(root, repository)
     output = root / "build" / "hosted-acceptance.json"
     no_symlinks(output, recursive=False)
@@ -287,10 +290,11 @@ def main():
                         default=ROOT / ".tools" / "tool4d.app" / "Contents" / "MacOS" / "tool4d")
     parser.add_argument("--require-apple-signing", action="store_true",
                         help="require signing in addition to version policy; never permits a downgrade")
+    parser.add_argument("--tag", help="release tag; must equal the component version (fail closed)")
     args = parser.parse_args()
     try:
         report = accept(args.root, args.tool4d, repository=args.repository,
-                        require_apple_signing=args.require_apple_signing)
+                        require_apple_signing=args.require_apple_signing, tag=args.tag)
     except (ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError) as error:
         parser.exit(2, f"hosted acceptance failed (see {ROOT}/build/hosted-acceptance.json): {error}\n")
     print(json.dumps({"result": report["result"], "release_ready": report["release_ready"],

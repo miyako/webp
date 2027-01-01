@@ -7,6 +7,7 @@ preconditions and the exact changed-path staging are exercised here
 against miniature git repositories without network access.
 """
 import json
+import plistlib
 import subprocess
 import sys
 import tempfile
@@ -104,6 +105,22 @@ class BumpTests(unittest.TestCase):
         self.repo.git("tag", "20.0.4")
         with self.assertRaises(Exception):
             bump_release.next_version(self.repo.four_d, "patch")
+
+    def test_root_plist_is_the_adopted_baseline_and_is_staged(self):
+        for name in ("package.json", "template.json"):
+            value = self.repo.read(name)
+            value["version"] = "21.0.0"
+            self.repo.write(name, value)
+        info = {"CFBundleShortVersionString": "21.0.0", "CFBundleVersion": "21.0.0"}
+        (self.repo.root / "Info.plist").write_bytes(plistlib.dumps(info))
+        self.assertEqual(bump_release.next_version(self.repo.four_d, "patch")["version"], "21.0.1")
+        result = bump_release.apply_version(self.repo.four_d, "21.0.1", stage=True)
+        self.assertIn("Info.plist", result["changed_paths"])
+        self.assertEqual(self.repo.staged(), result["changed_paths"])
+        updated = plistlib.loads((self.repo.root / "Info.plist").read_bytes())
+        self.assertEqual(updated["CFBundleShortVersionString"], "21.0.1")
+        self.assertEqual(updated["CFBundleVersion"], "21.0.1")
+        self.assertEqual(self.repo.read("package.json")["tool"]["version"], "20.7")
 
     def test_apply_updates_surfaces_and_opts_into_signing(self):
         result = bump_release.apply_version(self.repo.four_d, "20.0.4", stage=True)

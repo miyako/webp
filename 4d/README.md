@@ -217,7 +217,7 @@ not execute it). Signing is gated two ways: the version must appear in
 pass `--require-apple-signing`, which can only upgrade, never downgrade
 publication policy.
 
-## Release steps (component 20.0.4 and up)
+## Release steps (component 21.0.0 and up)
 
 One button: dispatch Actions → **publish** → Run workflow on `main` with
 `mode: patch` / `minor` / `major` (DateTime-style, see ADR-016). The

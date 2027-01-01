@@ -28,6 +28,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import plistlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import PipelineError, read_json_file
@@ -67,6 +68,12 @@ def current_version(root):
     return version
 
 
+def root_plist(root):
+    """Return the repository-root plist when this component uses one."""
+    path = Path(root).resolve().parent / "Info.plist"
+    return path if path.is_file() else None
+
+
 def release_tags(root):
     """All stable release tags (component prefix-free or legacy v-prefixed)."""
     result = subprocess.run(["git", "tag", "--list"], cwd=root, check=True,
@@ -103,7 +110,17 @@ def next_version(root, mode):
     previous = current_version(root)
     configured = stable(previous)
     releases = [stable(tag) for tag in release_tags(root) if stable(tag) < configured]
-    base = max(releases) if releases else configured
+    info_path = root_plist(root)
+    if info_path is not None:
+        info = plistlib.loads(info_path.read_bytes())
+        plist_version = info.get("CFBundleShortVersionString")
+        if (plist_version != previous or info.get("CFBundleVersion") != previous):
+            raise PipelineError("repository Info.plist must match the component version")
+        # The adopted plist is the live component baseline. Older tags remain
+        # history, but cannot move an adopted 21.x component back to 20.x.
+        base = max([configured, *releases])
+    else:
+        base = max(releases) if releases else configured
     version = bump(".".join(map(str, base)), mode)
     if configured > stable(version):
         raise PipelineError("configured version " + previous
@@ -161,12 +178,24 @@ def apply_version(root, version, stage=False):
     if tag_exists(root, version):
         raise PipelineError("release tag already exists: " + version)
     policy_path, policy = read_policy(root)
+    info_path = root_plist(root)
+    info = None
+    if info_path is not None:
+        info = plistlib.loads(info_path.read_bytes())
+        if (info.get("CFBundleShortVersionString") != old
+                or info.get("CFBundleVersion") != old):
+            raise PipelineError("repository Info.plist must match the component version")
     changed = []
     if version != old:
         for relative in SURFACES:
             path, updated = replace_version(root, relative, old, version)
             path.write_text(updated, encoding="utf-8")
             changed.append(path)
+        if info_path is not None:
+            info["CFBundleShortVersionString"] = version
+            info["CFBundleVersion"] = version
+            info_path.write_bytes(plistlib.dumps(info, fmt=plistlib.FMT_XML, sort_keys=False))
+            changed.append(info_path)
     versions = sorted({*policy["apple_notarized_versions"], version},
                       key=lambda item: stable(item))
     listing = json.dumps({"schema": 1, "apple_notarized_versions": versions}, indent=2) + "\n"

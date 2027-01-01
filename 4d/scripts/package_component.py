@@ -182,6 +182,8 @@ def package(root=ROOT, *, repository=None, tag=None):
         library = name.startswith("Libraries/") and (path.stat().st_mode & 0o111)
         entries.append((prefix + name, path.read_bytes(), 0o755 if executable or library else 0o644))
     info_path = root / "Info.plist"
+    if not info_path.exists():
+        info_path = root.parent / "Info.plist"
     if not info_path.is_file() or info_path.is_symlink():
         raise ValueError("missing Info.plist for component package")
     entries.append((prefix + "Info.plist", info_path.read_bytes(), 0o644))

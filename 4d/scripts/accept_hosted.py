@@ -116,7 +116,8 @@ def fetch_pinned_cli_assets(root):
 
 def run_final_cli_smoke(root, unpacked):
     """Prove the preinstalled CLI inside the accepted archive runs here."""
-    cli = unpacked / "Resources" / "bin" / "macOS" / config(root)["cli"]
+    resource_root = unpacked / "Contents" if (unpacked / "Contents").is_dir() else unpacked
+    cli = resource_root / "Resources" / "bin" / "macOS" / config(root)["cli"]
     subprocess.run([str(regular(cli)), "--version"], check=True,
                    capture_output=True, timeout=60)
     return "preinstalled CLI runs on the hosted macOS runner"
@@ -139,8 +140,9 @@ def signing_proof(root, cfg, final_sha):
 def signed_archive_paths(staged, cfg):
     """Mach-O files inside the staged component that Apple signing covers."""
     from sign_release import macho_architectures, SigningError
-    signed = [staged / "Resources" / "bin" / "macOS" / cfg["cli"]]
-    for path in sorted((staged / "Libraries").rglob("*")):
+    resource_root = staged / "Contents" if (staged / "Contents").is_dir() else staged
+    signed = [resource_root / "Resources" / "bin" / "macOS" / cfg["cli"]]
+    for path in sorted((resource_root / "Libraries").rglob("*")):
         if not path.is_file() or path.is_symlink():
             continue
         try:

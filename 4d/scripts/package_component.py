@@ -33,13 +33,14 @@ EXCLUDED = {"data", "logs", ".git", ".ds_store", "__macosx"}
 
 def validate_resources(root, component, cli):
     lock = load_lock(root)
-    mac = regular(component / "Resources" / "bin" / "macOS" / cli)
+    resource_root = component / "Contents" if (component / "Contents").is_dir() else component
+    mac = regular(resource_root / "Resources" / "bin" / "macOS" / cli)
     check_universal_macho(mac.read_bytes())
     binary_sha256 = sha256(mac)
     entry = lock["assets"]["macos"]
     if binary_sha256 != entry["binary_sha256"]:
         raise PipelineError("staged macOS CLI binary hash differs from the release lock")
-    windows_path = component / "Resources" / "bin" / "Windows" / (cli + ".exe")
+    windows_path = resource_root / "Resources" / "bin" / "Windows" / (cli + ".exe")
     if "windows" in lock["assets"]:
         check = regular(windows_path)
         data = check.read_bytes()
@@ -49,13 +50,13 @@ def validate_resources(root, component, cli):
             raise PipelineError("staged Windows CLI binary hash differs from the release lock")
     elif windows_path.exists():
         raise PipelineError("lock has no windows asset but Resources/bin/Windows exists")
-    staged = read_json_file(component / "Resources" / "webp-assets.json")
+    staged = read_json_file(resource_root / "Resources" / "webp-assets.json")
     # Same projection stage_cli writes (it carries the Windows "signed"
     # flag); a hand-rolled copy here dropped it and failed every signed
     # release (publish run 49455454158).
     if staged != public_lock(lock):
         raise PipelineError("staged provenance (Resources/webp-assets.json) differs from the release lock")
-    licenses = component / "Resources" / "licenses"
+    licenses = resource_root / "Resources" / "licenses"
     if not licenses.is_dir() or not any(regular(p).stat().st_size for p in licenses.rglob("*")
                                         if p.is_file()):
         raise PipelineError("runtime license notices are missing")

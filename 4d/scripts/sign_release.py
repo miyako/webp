@@ -351,6 +351,7 @@ def prepare_payload(root, scratch, cfg, unsigned):
     for name in ("template.json", "package.json"):
         shutil.copy2(root / name, mirror / name)
     shutil.copy2(root.parent / "LICENSE", mirror.parent / "LICENSE")
+    shutil.copy2(root.parent / "Info.plist", mirror.parent / "Info.plist")
     # validate_resources checks the staged SVG against the repository-root
     # icon (icon.icon_source: <root>/../assets/logo.png), so the mirror needs
     # it beside LICENSE (publish run 49462617128).
@@ -554,8 +555,9 @@ def sign_release(root=ROOT, env=None, *, require_apple_signing=False):
         try:
             payload, staged = prepare_payload(root, scratch, cfg, unsigned)
             before = snapshot(staged)
-            mac = staged / "Resources/bin/macOS" / cfg["cli"]
-            libraries = [path for path in sorted((staged / "Libraries").rglob("*"))
+            resource_root = staged / "Contents" if (staged / "Contents").is_dir() else staged
+            mac = resource_root / "Resources/bin/macOS" / cfg["cli"]
+            libraries = [path for path in sorted((resource_root / "Libraries").rglob("*"))
                          if path.is_file()]
             # The macOS CLI is Developer ID signed before adoption (sign-cli),
             # so the asset lock and Resources/webp-assets.json pin the signed

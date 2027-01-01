@@ -54,11 +54,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Bump version in Info.plist and derive release tag
+      - name: Plan the next release version
         id: plan
         env:
           MODE: ${{ inputs.mode }}
-        run: python 4d/scripts/bump_info_plist.py --mode "$MODE"
+        run: |
+          git fetch --tags --force origin '+refs/tags/*:refs/tags/*'
+          python 4d/scripts/bump_release.py next --mode "$MODE"
       - name: Record the planned version
         run: echo "${{ steps.plan.outputs.version }}" > .release-version
       - name: Reserve the release tag and release
@@ -71,7 +73,6 @@ jobs:
         id: release
         run: |
           VERSION="$(cat .release-version)"
-          git add Info.plist || true
           if ! git diff --cached --quiet; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
